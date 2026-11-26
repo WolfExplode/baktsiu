@@ -257,6 +257,9 @@ private:
 
     void    tickAndUploadVideoFrame(float deltaTime);
 
+    // Rewind to the start of the timeline without changing the play/pause state.
+    void    restartVideoTimeline();
+
     void    renderVideoBlit(const ImGuiIO& io);
 
     void    uploadVideoTexture();
@@ -403,6 +406,8 @@ private:
     // isVideoMode() / videoSource() / videoSourceB() encapsulate the distinction.
 
     bool        mVideoPlaying = false;
+    // When set, playback wraps to the start of the timeline instead of stopping at the end.
+    bool        mVideoLoop = false;
     bool        mInitialMediaAspectApplied = false;
     // Defer lazy duration probe so the first paint after open is not blocked by a full-stream read.
     int         mVideoLazyDurationGraceFrames = 0;

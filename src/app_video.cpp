@@ -1077,6 +1077,35 @@ void App::uploadVideoTextureB()
 #endif
 }
 
+void App::restartVideoTimeline()
+{
+#if defined(USE_VIDEO)
+    VideoSource* r = videoSource();
+    if (!r || !r->isOpen()) {
+        return;
+    }
+    mVideoPlaybackTimeBank = 0.0;
+    // Forget the last synced targets, which playback does not update, so the seek is not skipped.
+    resetVideoDecoderSyncCache();
+    // Every decoder lands on media time 0, which is a keyframe, so a keyframe seek is exact here
+    // and skips the hr-seek decode work that made the wrap stutter.
+    if (videoCompareActive()) {
+        double tMin = 0.0;
+        double tMax = 1.0;
+        recomputeVideoScrubBounds(tMin, tMax);
+        mVideoCompositionT = tMin;
+        // A read cap > 0 selects the keyframe seek path.
+        syncVideoDecodersToCompositionT(1);
+        mVideoScrubValue = mVideoCompositionT;
+        return;
+    }
+    r->seek(0.0, false);
+    r->decodeFrameThrough(0.0);
+    uploadVideoTexture();
+    mVideoScrubValue = 0.0;
+#endif
+}
+
 void App::tickAndUploadVideoFrame(float deltaTime)
 {
 #if !defined(USE_VIDEO)
@@ -1095,6 +1124,12 @@ void App::tickAndUploadVideoFrame(float deltaTime)
         double tMin = 0.0;
         double tMax = 1.0;
         recomputeVideoScrubBounds(tMin, tMax);
+        constexpr double kEndEps = 1.0 / 240.0;
+        // Wrap on the tick after reaching the end, so the last frame is presented first.
+        if (mVideoLoop && mVideoCompositionT >= tMax - kEndEps) {
+            restartVideoTimeline();
+            return;
+        }
         const double stepA = saneFrameDurSec(r);
         const double stepB = saneFrameDurSec(rB);
         const double step = (std::min)(stepA, stepB);
@@ -1109,7 +1144,6 @@ void App::tickAndUploadVideoFrame(float deltaTime)
             mVideoComparePlaybackBank -= static_cast<double>(n) * step;
         }
 
-        constexpr double kEndEps = 1.0 / 240.0;
         const double dL = videoScrubSpanSec(r);
         const double dR = videoScrubSpanSec(rB);
         constexpr double kNeedMediaStepEps = 1e-9;
@@ -1139,14 +1173,12 @@ void App::tickAndUploadVideoFrame(float deltaTime)
                     mVideoCompareBankR -= stepB;
                 }
 
-                if (needL && runDecodeL && !r->decodeFrame(true)) {
-                    mVideoComparePlaybackBank = 0.0;
-                    mVideoCompareBankL = 0.0;
-                    mVideoCompareBankR = 0.0;
-                    mVideoPlaying = false;
-                    break;
-                }
-                if (needR && runDecodeR && !rB->decodeFrame(true)) {
+                if ((needL && runDecodeL && !r->decodeFrame(true))
+                    || (needR && runDecodeR && !rB->decodeFrame(true))) {
+                    if (mVideoLoop) {
+                        restartVideoTimeline();
+                        return;
+                    }
                     mVideoComparePlaybackBank = 0.0;
                     mVideoCompareBankL = 0.0;
                     mVideoCompareBankR = 0.0;
@@ -1159,7 +1191,7 @@ void App::tickAndUploadVideoFrame(float deltaTime)
                     mVideoComparePlaybackBank = 0.0;
                     mVideoCompareBankL = 0.0;
                     mVideoCompareBankR = 0.0;
-                    mVideoPlaying = false;
+                    mVideoPlaying = mVideoLoop;
                     break;
                 }
             }
@@ -1173,7 +1205,7 @@ void App::tickAndUploadVideoFrame(float deltaTime)
         clampVideoCompositionT();
         if (mVideoCompositionT >= tMax - kEndEps) {
             mVideoCompositionT = tMax;
-            mVideoPlaying = false;
+            mVideoPlaying = mVideoLoop;
             mVideoComparePlaybackBank = 0.0;
             mVideoCompareBankL = 0.0;
             mVideoCompareBankR = 0.0;
@@ -1211,10 +1243,23 @@ void App::tickAndUploadVideoFrame(float deltaTime)
     if (n > kMaxDecodeStepsPerFrame) {
         n = kMaxDecodeStepsPerFrame;
     }
+    // Wrap as soon as the last frame is on screen instead of stepping into EOF: mpv reports
+    // eof-reached a few no-op frame-steps late, which held the last frame visibly.
+    const double metaDur = r->durationSec();
+    const bool loopAtLastFrame = mVideoLoop && r->hasReliableDuration() && metaDur > 0.001;
+    const double lastFrameSec = metaDur - frameDur * 1.5;
     if (n > 0) {
         mVideoPlaybackTimeBank -= static_cast<double>(n) * frameDur;
         for (int i = 0; i < n; ++i) {
+            if (loopAtLastFrame && r->positionSec() >= lastFrameSec) {
+                restartVideoTimeline();
+                return;
+            }
             if (!r->decodeFrame(true)) {
+                if (mVideoLoop) {
+                    restartVideoTimeline();
+                    return;
+                }
                 mVideoPlaybackTimeBank = 0.0;
                 mVideoPlaying = false;
                 break;
@@ -1362,6 +1407,7 @@ void App::renderVideoTransportBar(const ImGuiIO& io)
 #else
     constexpr float kVideoTransportPipelineDbgRow = 0.0f;
 #endif
+    float loopButtonSpace = 0.0f;   // Width the Loop button takes from the timeline slider.
     const float barH =
         (cmp ? kVideoTransportBarHeightCompare : kVideoTransportBarHeightSingle) + kVideoTransportPipelineDbgRow;
     ImGui::SetNextWindowPos(ImVec2(0.0f, io.DisplaySize.y - mFooterHeight - barH));
@@ -1384,6 +1430,25 @@ void App::renderVideoTransportBar(const ImGuiIO& io)
         }
     }
     ImGui::SameLine();
+    {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float loopW = ImGui::CalcTextSize("Loop").x + st.FramePadding.x * 2.0f;
+        loopButtonSpace = loopW + st.ItemSpacing.x;
+        const bool loopOn = mVideoLoop;
+        // Filled with the accent colour while on, greyed text while off.
+        ImGui::PushStyleColor(ImGuiCol_Button,
+            ImGui::GetStyleColorVec4(loopOn ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg));
+        ImGui::PushStyleColor(ImGuiCol_Text,
+            ImGui::GetStyleColorVec4(loopOn ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+        if (ImGui::Button("Loop", ImVec2(loopW, 0.0f))) {
+            mVideoLoop ^= true;
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Loop playback: %s", mVideoLoop ? "on" : "off");
+        }
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Close")) {
         exitVideoMode();
         ImGui::End();
@@ -1400,7 +1465,7 @@ void App::renderVideoTransportBar(const ImGuiIO& io)
         double tMax = 1.0;
         recomputeVideoScrubBounds(tMin, tMax);
 
-        ImGui::SetNextItemWidth(std::max(120.0f, io.DisplaySize.x - 380.0f));
+        ImGui::SetNextItemWidth(std::max(120.0f, io.DisplaySize.x - 380.0f - loopButtonSpace));
         ImGui::PushID("videoscrubcmp");
         const bool valueChanged =
             ImGui::SliderScalar("##t", ImGuiDataType_Double, &mVideoScrubValue, &tMin, &tMax, "");
@@ -1572,7 +1637,7 @@ void App::renderVideoTransportBar(const ImGuiIO& io)
         }
         const double sliderMinSec = 0.0;
 
-        ImGui::SetNextItemWidth(std::max(120.0f, io.DisplaySize.x - 280.0f));
+        ImGui::SetNextItemWidth(std::max(120.0f, io.DisplaySize.x - 280.0f - loopButtonSpace));
         ImGui::PushID("videoscrub");
         const bool valueChanged =
             ImGui::SliderScalar("##t", ImGuiDataType_Double, &mVideoScrubValue, &sliderMinSec, &sliderMaxSec, "");
