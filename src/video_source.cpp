@@ -1,204 +1,164 @@
 #include "video_source.h"
-
-#include "common.h"
-
 #include <GLFW/glfw3.h>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <string_view>
+#ifdef USE_VIDEO
+#include <mpv/client.h>
+#include <mpv/render_gl.h>
+#include <windows.h>
+#endif
 
-#if defined(_WIN32) && defined(USE_VIDEO)
-
-#include <string>
-
-namespace baktsiu
-{
-
-VideoSource::VideoSource() = default;
-
-VideoSource::VideoSource(std::string path)
-    : mFilepath(std::move(path))
-{
+namespace baktsiu {
+bool VideoSource::accepts(const std::string &path) {
+    auto ext = std::filesystem::u8path(path).extension().u8string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    constexpr std::string_view types[] = {".mp4",  ".m4v", ".mov", ".webm", ".mkv",  ".avi",
+                                          ".wmv",  ".flv", ".mpg", ".mpeg", ".ogv",  ".ts",
+                                          ".m2ts", ".3gp", ".asf", ".divx", ".xvid", ".y4m"};
+    return std::find(std::begin(types), std::end(types), ext) != std::end(types);
 }
-
-VideoSource::~VideoSource()
-{
-    close();
-}
-
-bool VideoSource::open(GLFWwindow* window, const std::string& path)
-{
-    mFilepath = path;
-    mPlayer = std::make_unique<MpvGlPlayer>();
-    if (!mPlayer->open(window, path)) {
-        mPlayer.reset();
+#ifdef USE_VIDEO
+bool VideoSource::open(GLFWwindow *, const std::string &path) {
+    static const HMODULE module = LoadLibraryExW(
+        L"libmpv-2.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) {
+        error = "Video decoder DLL unavailable";
         return false;
     }
-    ensureTexture();
+    player = mpv_create();
+    if (!player)
+        return false;
+    mpv_set_option_string(player, "config", "no");
+    mpv_set_option_string(player, "audio", "no");
+    mpv_set_option_string(player, "vo", "libmpv");
+    mpv_set_option_string(player, "hwdec", "auto-safe");
+    mpv_set_option_string(player, "pause", "yes");
+    mpv_set_option_string(player, "keep-open", "always");
+    mpv_set_option_string(player, "osd-level", "0");
+    if (mpv_initialize(player) < 0)
+        return false;
+    mpv_opengl_init_params gl{};
+    gl.get_proc_address = [](void *, const char *name) {
+        return reinterpret_cast<void *>(glfwGetProcAddress(name));
+    };
+    mpv_render_param params[] = {{MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+                                 {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl},
+                                 {}};
+    if (mpv_render_context_create(&render, player, params) < 0)
+        return false;
+    mpv_set_wakeup_callback(player, [](void *) { glfwPostEmptyEvent(); }, nullptr);
+    mpv_render_context_set_update_callback(
+        render,
+        [](void *p) {
+            auto &self = *static_cast<VideoSource *>(p);
+            if (!self.newFrame.exchange(true))
+                glfwPostEmptyEvent();
+        },
+        this);
+    const char *cmd[] = {"loadfile", path.c_str(), nullptr};
+    return mpv_command_async(player, 0, cmd) >= 0;
+}
+VideoSource::~VideoSource() {
+    if (player)
+        mpv_set_wakeup_callback(player, nullptr, nullptr);
+    if (render) {
+        mpv_render_context_set_update_callback(render, nullptr, nullptr);
+        mpv_render_context_free(render);
+    }
+    if (player)
+        mpv_terminate_destroy(player);
+    if (texture)
+        glDeleteTextures(1, &texture);
+    if (framebuffer)
+        glDeleteFramebuffers(1, &framebuffer);
+}
+bool VideoSource::update(double target, bool play) {
+    if (!render || !error.empty())
+        return false;
+    for (;;) {
+        auto *event = mpv_wait_event(player, 0);
+        if (event->event_id == MPV_EVENT_NONE)
+            break;
+        if (event->event_id == MPV_EVENT_END_FILE) {
+            auto *end = static_cast<mpv_event_end_file *>(event->data);
+            if (end->reason == MPV_END_FILE_REASON_ERROR) {
+                error = mpv_error_string(end->error);
+                return false;
+            }
+        }
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART)
+            seeking = false;
+        if (event->event_id == MPV_EVENT_FILE_LOADED || event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+            int64_t dw = 0, dh = 0;
+            mpv_get_property(player, "dwidth", MPV_FORMAT_INT64, &dw);
+            mpv_get_property(player, "dheight", MPV_FORMAT_INT64, &dh);
+            mpv_get_property(player, "duration", MPV_FORMAT_DOUBLE, &duration);
+            double fps = 0;
+            if (mpv_get_property(player, "container-fps", MPV_FORMAT_DOUBLE, &fps) >= 0 && fps > 0)
+                period = 1 / fps;
+            if (dw > 0 && dh > 0 && (dw != w || dh != h)) {
+                w = int(dw);
+                h = int(dh);
+                if (!texture)
+                    glGenTextures(1, &texture);
+                if (!framebuffer)
+                    glGenFramebuffers(1, &framebuffer);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                loaded = true;
+                newFrame = true;
+            }
+        }
+    }
+    if (!loaded)
+        return false;
+    const bool advance = play && target >= 0 && target < duration;
+    target = std::clamp(target, 0., std::max(0., duration - period * .5));
+    if (advance != running) {
+        int pause = !advance;
+        mpv_set_property(player, "pause", MPV_FORMAT_FLAG, &pause);
+        running = advance;
+    }
+    double position = 0;
+    const double now = glfwGetTime();
+    const bool jumped = previousTarget >= 0 && (target < previousTarget || target - previousTarget > .25);
+    const bool drift = advance && !seeking && now - lastSeek > .5 &&
+                       mpv_get_property(player, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0 &&
+                       std::abs(position - target) > std::max(.12, period * 2);
+    if ((!advance && target != previousTarget) || jumped || drift) {
+        const auto timestamp = std::to_string(target);
+        const char *cmd[] = {"seek", timestamp.c_str(), "absolute+exact", nullptr};
+        if (mpv_command_async(player, 0, cmd) >= 0) {
+            seeking = true;
+            lastSeek = now;
+        }
+    }
+    previousTarget = target;
+    if (!newFrame.exchange(false))
+        return false;
+    mpv_render_context_update(render);
+    mpv_opengl_fbo fbo{int(framebuffer), w, h, GL_RGBA8};
+    int block = 0;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo}, {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block}, {}};
+    mpv_render_context_render(render, params);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return true;
 }
-
-void VideoSource::close()
-{
-    if (mPlayer) {
-        mPlayer->close();
-    }
-    if (mTexture != 0) {
-        glDeleteTextures(1, &mTexture);
-        mTexture = 0;
-    }
+#else
+bool VideoSource::open(GLFWwindow *, const std::string &) {
+    error = "Video decoder unavailable in this build";
+    return false;
 }
-
-bool VideoSource::isOpen() const
-{
-    return mPlayer && mPlayer->isOpen();
-}
-
-Vec2f VideoSource::size() const
-{
-    if (!mPlayer || !mPlayer->isOpen()) {
-        return Vec2f(1.0f);
-    }
-    return Vec2f(mPlayer->displayWidthForAspect(), mPlayer->displayHeightForAspect());
-}
-
-std::string VideoSource::filename() const
-{
-    if (mFilepath.empty()) {
-        return "none";
-    }
-    const auto sep = mFilepath.find_last_of("/\\");
-    return (sep == std::string::npos) ? mFilepath : mFilepath.substr(sep + 1);
-}
-
-std::string VideoSource::filepath() const
-{
-    return mFilepath.empty() ? "none" : mFilepath;
-}
-
-void VideoSource::ensureTexture()
-{
-    if (mTexture != 0) {
-        glDeleteTextures(1, &mTexture);
-        mTexture = 0;
-    }
-    if (!mPlayer || !mPlayer->isOpen()) {
-        return;
-    }
-    glGenTextures(1, &mTexture);
-    glBindTexture(GL_TEXTURE_2D, mTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    const int w = mPlayer->width();
-    const int h = mPlayer->height();
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    LOGI("OpenGL video texture: {}x{} display {:.0f}x{:.0f} \"{}\"", w, h,
-        static_cast<double>(mPlayer->displayWidthForAspect()),
-        static_cast<double>(mPlayer->displayHeightForAspect()),
-        filename());
-}
-
-void VideoSource::upload()
-{
-    if (mTexture == 0 || !mPlayer || !mPlayer->isOpen()) {
-        return;
-    }
-    mPlayer->renderToTexture(mTexture);
-}
-
-// ---- MpvGlPlayer forwarding ----
-
-int    VideoSource::width()  const { return mPlayer ? mPlayer->width()  : 0; }
-int    VideoSource::height() const { return mPlayer ? mPlayer->height() : 0; }
-
-float  VideoSource::displayWidthForAspect()  const { return mPlayer ? mPlayer->displayWidthForAspect()  : 1.0f; }
-float  VideoSource::displayHeightForAspect() const { return mPlayer ? mPlayer->displayHeightForAspect() : 1.0f; }
-
-double VideoSource::durationSec()         const { return mPlayer ? mPlayer->durationSec()         : 0.0; }
-bool   VideoSource::hasReliableDuration() const { return mPlayer ? mPlayer->hasReliableDuration() : false; }
-double VideoSource::positionSec()         const { return mPlayer ? mPlayer->positionSec()         : 0.0; }
-double VideoSource::frameDurationSec()    const { return mPlayer ? mPlayer->frameDurationSec()    : 1.0 / 30.0; }
-
-void VideoSource::seek(double seconds, bool flushStreams)
-{
-    if (mPlayer) { mPlayer->seek(seconds, flushStreams); }
-}
-
-bool VideoSource::decodeFrame(bool fastEventDrain)
-{
-    return mPlayer ? mPlayer->decodeFrame(fastEventDrain) : false;
-}
-
-bool VideoSource::decodeFrameThrough(double targetSec, int maxReadSamplesCap)
-{
-    return mPlayer ? mPlayer->decodeFrameThrough(targetSec, maxReadSamplesCap) : false;
-}
-
-bool VideoSource::lazyProbePresentationDuration()
-{
-    return mPlayer ? mPlayer->lazyProbePresentationDuration() : false;
-}
-
-void VideoSource::setPipelineTimingLog(bool on)
-{
-    if (mPlayer) { mPlayer->setPipelineTimingLog(on); }
-}
-
-float VideoSource::lastSeekMs()              const { return mPlayer ? mPlayer->lastSeekMs()              : 0.f; }
-float VideoSource::lastSeekFlushMs()         const { return mPlayer ? mPlayer->lastSeekFlushMs()         : 0.f; }
-float VideoSource::lastSeekSetPosMs()        const { return mPlayer ? mPlayer->lastSeekSetPosMs()        : 0.f; }
-float VideoSource::lastDecodeThroughMs()     const { return mPlayer ? mPlayer->lastDecodeThroughMs()     : 0.f; }
-int   VideoSource::lastDecodeThroughReads()  const { return mPlayer ? mPlayer->lastDecodeThroughReads()  : 0; }
-bool  VideoSource::lastDecodeThroughHitCap() const { return mPlayer ? mPlayer->lastDecodeThroughHitCap() : false; }
-
-}  // namespace baktsiu
-
-#else  // !(_WIN32 && USE_VIDEO)
-
-namespace baktsiu
-{
-
-VideoSource::VideoSource() = default;
-
-VideoSource::VideoSource(std::string path)
-    : mFilepath(std::move(path))
-{
-}
-
 VideoSource::~VideoSource() = default;
-
-bool VideoSource::open(GLFWwindow*, const std::string& path) { mFilepath = path; return false; }
-void VideoSource::close()   {}
-bool VideoSource::isOpen()  const { return false; }
-
-Vec2f       VideoSource::size()     const { return Vec2f(1.0f); }
-std::string VideoSource::filename() const { return "none"; }
-std::string VideoSource::filepath() const { return mFilepath.empty() ? "none" : mFilepath; }
-
-void VideoSource::ensureTexture() {}
-void VideoSource::upload()        {}
-
-int    VideoSource::width()  const { return 0; }
-int    VideoSource::height() const { return 0; }
-float  VideoSource::displayWidthForAspect()  const { return 1.0f; }
-float  VideoSource::displayHeightForAspect() const { return 1.0f; }
-double VideoSource::durationSec()            const { return 0.0; }
-bool   VideoSource::hasReliableDuration()    const { return false; }
-double VideoSource::positionSec()            const { return 0.0; }
-double VideoSource::frameDurationSec()       const { return 1.0 / 30.0; }
-void   VideoSource::seek(double, bool)       {}
-bool   VideoSource::decodeFrame(bool)        { return false; }
-bool   VideoSource::decodeFrameThrough(double, int) { return false; }
-bool   VideoSource::lazyProbePresentationDuration() { return false; }
-void   VideoSource::setPipelineTimingLog(bool)      {}
-float  VideoSource::lastSeekMs()              const { return 0.f; }
-float  VideoSource::lastSeekFlushMs()         const { return 0.f; }
-float  VideoSource::lastSeekSetPosMs()        const { return 0.f; }
-float  VideoSource::lastDecodeThroughMs()     const { return 0.f; }
-int    VideoSource::lastDecodeThroughReads()  const { return 0; }
-bool   VideoSource::lastDecodeThroughHitCap() const { return false; }
-
-}  // namespace baktsiu
-
-#endif  // _WIN32 && USE_VIDEO
+bool VideoSource::update(double, bool) { return false; }
+#endif
+} // namespace baktsiu

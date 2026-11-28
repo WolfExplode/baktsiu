@@ -1,125 +1,100 @@
-#include <string>
-#include <vector>
-
-#include "app.h"
-#include "docopt/docopt.h"
-#include "mpv_gl_player.h"
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <shellapi.h>
+#include "viewer.h"
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+#include <GLFW/glfw3.h>
 #include <windows.h>
-#endif
+#include <shellapi.h>
+#include <cstdio>
+#include <stdexcept>
 
-static const char USAGE[] =
-R"(Bak-Tsiu, examining every image details.
-
-    Usage:
-      baktsiu
-      baktsiu [--split | --columns] <name>...
-      baktsiu (-h | --help)
-      baktsiu --version
-
-    Options:
-      -h --help     Show this screen.
-      --version     Show version.
-)";
-
-#if defined(_WIN32)
-static std::string wideArgToUtf8(const wchar_t* w)
-{
-    if (!w) {
-        return {};
+namespace {
+using namespace baktsiu;
+struct Desktop {
+    GLFWwindow *window = nullptr;
+    bool imgui = false, platform = false, graphics = false;
+    ~Desktop() {
+        if (graphics)
+            ImGui_ImplOpenGL3_Shutdown();
+        if (platform)
+            ImGui_ImplGlfw_Shutdown();
+        if (imgui)
+            ImGui::DestroyContext();
+        if (window)
+            glfwDestroyWindow(window);
+        glfwTerminate();
     }
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 0) {
-        return {};
+    void open() {
+        if (!glfwInit())
+            throw std::runtime_error("Could not initialize GLFW.");
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        for (int major : {4, 3}) {
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major);
+            window = glfwCreateWindow(1200, 760, u8"Bak-Tsiu · Media comparison", nullptr, nullptr);
+            if (window)
+                break;
+        }
+        if (!window)
+            throw std::runtime_error("An OpenGL 3.3 graphics driver is required.");
+        glfwSetWindowSizeLimits(window, 540, 340, GLFW_DONT_CARE, GLFW_DONT_CARE);
+        glfwMakeContextCurrent(window);
+        if (gl3wInit())
+            throw std::runtime_error("Could not initialize OpenGL.");
+        glfwSwapInterval(1);
+        ImGui::CreateContext();
+        imgui = true;
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        ImGui::StyleColorsDark();
+        auto &style = ImGui::GetStyle();
+        style.WindowRounding = 0;
+        style.FrameRounding = 3;
+        style.WindowBorderSize = 0;
+        style.Colors[ImGuiCol_MenuBarBg] = {.10f, .12f, .14f, 1};
+        style.Colors[ImGuiCol_Header] = {.12f, .32f, .37f, 1};
+        platform = ImGui_ImplGlfw_InitForOpenGL(window, true);
+        graphics = ImGui_ImplOpenGL3_Init("#version 330");
+        if (!platform || !graphics)
+            throw std::runtime_error("Could not initialize the viewer interface.");
     }
-    std::string out(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], n, nullptr, nullptr);
-    return out;
-}
-#endif
-
-static int runMain(std::vector<std::string> argList)
-{
-    baktsiu::App app;
-
-#ifdef __APPLE__
-    // If we launch from finder, there might be a "-psn" argument represents
-    // a unique process serial number. We have to remove it before we parse
-    // arguments with docopt.
-    for (auto iter = argList.begin(); iter != argList.end(); ++iter) {
-        if (iter->find("-psn") == 0) {
-            argList.erase(iter);
-            break;
+};
+} // namespace
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    using namespace baktsiu;
+    try {
+        int count = 0;
+        auto raw = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!raw)
+            return 1;
+        std::unique_ptr<wchar_t *, decltype(&LocalFree)> args(raw, LocalFree);
+        Layout layout = Layout::Single;
+        std::vector<std::string> paths;
+        bool options = true;
+        for (int i = 1; i < count; ++i) {
+            std::wstring_view arg(raw[i]);
+            if (options && arg == L"--")
+                options = false;
+            else if (options && arg == L"--split")
+                layout = Layout::Split;
+            else if (options && arg == L"--columns")
+                layout = Layout::Columns;
+            else if (options && (arg == L"--help" || arg == L"-h" || arg == L"--version")) {
+                std::puts(arg == L"--version"
+                              ? "Bak-Tsiu 1.0.0"
+                              : "baktsiu [--split | --columns] [--] [media or .bts files...]");
+                return 0;
+            } else
+                paths.push_back(std::filesystem::path(arg).u8string());
         }
-    }
-#endif
-
-    constexpr bool showHelpWhenRequest = true;
-    PushRangeMarker("Parse Option");
-    std::map<std::string, docopt::value> args =
-        docopt::docopt(USAGE, argList, showHelpWhenRequest, "Bak-Tsiu v" VERSION);
-    PopRangeMarker();
-
-    if (app.initialize(u8"目睭 Bak Tsiu", 1280, 720)) {
-        if (args["<name>"]) {
-            std::vector<std::string> names = args["<name>"].asStringList();
-            std::vector<std::string> imagePaths;
-            std::vector<std::string> videoPaths;
-            for (const std::string& n : names) {
-                if (baktsiu::MpvGlPlayer::isSupportedExtension(n)) {
-                    videoPaths.push_back(n);
-                } else {
-                    imagePaths.push_back(n);
-                }
-            }
-            if (!videoPaths.empty()) {
-                app.openVideoPaths(videoPaths);
-            }
-            if (!imagePaths.empty()) {
-                app.importImageFiles(imagePaths, true);
-            }
-        }
-
-        baktsiu::CompositeFlags composition = baktsiu::CompositeFlags::Top;
-        if (args["--split"].asBool()) {
-            composition = baktsiu::CompositeFlags::Split;
-        } else if (args["--columns"].asBool()) {
-            composition = baktsiu::CompositeFlags::SideBySide;
-        }
-
-        app.run(composition);
-        app.release();
+        Desktop desktop;
+        desktop.open();
+        Viewer viewer(desktop.window);
+        viewer.open(paths);
+        viewer.run(layout);
         return 0;
-    }
-
-    return 1;
-}
-
-int main(int argc, char** argv)
-{
-#if defined(_WIN32)
-    (void)argc;
-    (void)argv;
-    int wargc = 0;
-    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    if (!wargv) {
+    } catch (const std::exception &e) {
+        MessageBoxA(nullptr, e.what(), "Bak-Tsiu", MB_OK | MB_ICONERROR);
         return 1;
     }
-    std::vector<std::string> argList;
-    for (int i = 1; i < wargc; ++i) {
-        argList.push_back(wideArgToUtf8(wargv[i]));
-    }
-    LocalFree(wargv);
-    return runMain(std::move(argList));
-#else
-    return runMain({ argv + 1, argv + argc });
-#endif
 }

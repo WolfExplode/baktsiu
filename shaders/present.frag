@@ -492,6 +492,7 @@ bool showPixelBorderHighlight(vec2 wh, vec2 cursor, vec2 offset, float imageScal
 //! @param displayColor Pixel color already in display space (after outputTransform).
 vec3 drawRGBValues(vec2 wh, vec2 offset, float imageScale, vec3 linearColor, vec3 displayColor)
 {
+    if (imageScale <= 32.0) return displayColor;
     // Draw RGB values within pixel box.
     vec2 xy = mod(wh - offset, imageScale);
     float opacity = clamp((imageScale - 32.0) / 48.0, 0.0, 1.0);
@@ -555,7 +556,7 @@ vec2 applyImageFlipUv(vec2 uv, bool flipH, bool flipV)
 //! @param flipSampler2 Vertical flip for the second sampler (image2 argument).
 vec4 showImage(vec2 wh, vec2 offset, vec2 imageSize, vec2 cursorPos,
     in sampler2D image1, in sampler2D image2, vec2 uvOffset, bool flipSampler1, bool flipSampler2,
-    bool flipSampler1H, bool flipSampler2H)
+    bool flipSampler1H, bool flipSampler2H, vec2 firstSize, vec2 secondSize)
 {
     vec4 result = vec4(0.0);
 
@@ -566,8 +567,8 @@ vec4 showImage(vec2 wh, vec2 offset, vec2 imageSize, vec2 cursorPos,
     }
 
     vec2 refPx = (wh - offset) / uImageScale;
-    vec2 uv1 = applyImageFlipUv(refPxToUvContain(refPx, uRefImageSize, uTex1Size), flipSampler1H, flipSampler1);
-    vec2 uv2 = applyImageFlipUv(refPxToUvContain(refPx, uRefImageSize, uTex2Size) + uvOffset, flipSampler2H, flipSampler2);
+    vec2 uv1 = applyImageFlipUv(refPxToUvContain(refPx, uRefImageSize, firstSize), flipSampler1H, flipSampler1);
+    vec2 uv2 = applyImageFlipUv(refPxToUvContain(refPx, uRefImageSize, secondSize) + uvOffset, flipSampler2H, flipSampler2);
 
     bool inDiffMode = (uPixelMarkerFlags & 0x3) != 0;
     bool enableHeatMap = (uPixelMarkerFlags & 0x2) >> 1 != 0;
@@ -629,11 +630,11 @@ vec4 renderSideBySide(vec2 wh, vec4 offset, vec2 relativeOffset, vec2 cursorPos,
     vec2 deltaUV2 = round(relativeOffset) / max(disp2 * uImageScale, vec2(1e-6));
     vec2 deltaUV1 = round(relativeOffset) / max(disp1 * uImageScale, vec2(1e-6));
     vec4 color1 = showImage(wh, offset.xy, imageSize, leftCursorPos, uImage1, uImage2, -deltaUV2,
-        uFlipImage1, uFlipImage2, uFlipImage1H, uFlipImage2H);
+        uFlipImage1, uFlipImage2, uFlipImage1H, uFlipImage2H, uTex1Size, uTex2Size);
 
     wh.x = round(wh.x - splitPos * uWindowSize.x + 0.5) - 0.5;
     vec4 color2 = showImage(wh, offset.zw, imageSize, rightCursorPos, uImage2, uImage1, deltaUV1,
-        uFlipImage2, uFlipImage1, uFlipImage2H, uFlipImage1H);
+        uFlipImage2, uFlipImage1, uFlipImage2H, uFlipImage1H, uTex2Size, uTex1Size);
 
     vec4 result = mix(color1, color2, vec4(uv.x > splitPos));
 

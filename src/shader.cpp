@@ -1,172 +1,66 @@
 #include "shader.h"
+#include <stdexcept>
+#include <utility>
 
-#include <iostream>
-#include <fstream>
-
-namespace
-{
-
-GLuint createShader(GLint type, const std::string& name, const std::string& contents) 
-{
-    if (contents.empty()) {
-        return 0;
-    }
-
-    GLuint id = glCreateShader(type);
-    const char* source = contents.c_str();
-    glShaderSource(id, 1, &source, nullptr);
-    glCompileShader(id);
-
-    GLint status;
-    glGetShaderiv(id, GL_COMPILE_STATUS, &status);
-
-    if (status != GL_TRUE) {
-        std::string shaderType = "unknown";
-        if (type == GL_VERTEX_SHADER) {
-            shaderType = "vertex";
-        } else if (type == GL_FRAGMENT_SHADER) {
-            shaderType = "fragment";
-        } else if (type == GL_GEOMETRY_SHADER) {
-            shaderType = "geometry";
-        } else if (type == GL_COMPUTE_SHADER) {
-            shaderType = "compute";
+namespace baktsiu {
+namespace {
+GLuint link(const std::string &name, std::initializer_list<std::pair<GLenum, const char *>> stages) {
+    const GLuint program = glCreateProgram();
+    try {
+        for (auto [type, source] : stages) {
+            const GLuint shader = glCreateShader(type);
+            glShaderSource(shader, 1, &source, nullptr);
+            glCompileShader(shader);
+            GLint compiled = 0;
+            glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+            if (!compiled) {
+                char log[2048]{};
+                glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+                glDeleteShader(shader);
+                throw std::runtime_error(name + " shader compilation failed\n" + log);
+            }
+            glAttachShader(program, shader);
+            glDeleteShader(shader);
         }
-
-        char buffer[512];
-        glGetShaderInfoLog(id, 512, nullptr, buffer);
-        std::string msg = fmt::format("Error while compiling {} shader \"{}\":\n{}", shaderType, name, buffer);
-        LOGW(msg);
-        throw std::runtime_error(msg);
+        glLinkProgram(program);
+        GLint linked = 0;
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            char log[2048]{};
+            glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+            throw std::runtime_error(name + " shader linking failed\n" + log);
+        }
+        return program;
+    } catch (...) {
+        glDeleteProgram(program);
+        throw;
     }
-
-    return id;
 }
-
 } // namespace
-
-namespace baktsiu
-{
-
-bool Shader::init(const std::string& name,
-    const std::string& vtxShaderStr,
-    const std::string& fragShaderStr)
-{
-    mVertexShader = createShader(GL_VERTEX_SHADER, name, vtxShaderStr);
-    mFragmentShader = createShader(GL_FRAGMENT_SHADER, name, fragShaderStr);
-
-    if (!mVertexShader || !mFragmentShader) {
-        return false;
-    }
-
-    mName = name;
-    mProgram= glCreateProgram();
-
-    glAttachShader(mProgram, mVertexShader);
-    glAttachShader(mProgram, mFragmentShader);
-    glLinkProgram(mProgram);
-
-    GLint status;
-    glGetProgramiv(mProgram, GL_LINK_STATUS, &status);
-
-    if (status != GL_TRUE) {
-        char buffer[512];
-        glGetProgramInfoLog(mProgram, 512, nullptr, buffer);
-        LOGE("Linker error in \"{}\":\n{}", mName, buffer);
-        mProgram= 0;
-        throw std::runtime_error("Shader linking failed!");
-    }
-
-    if (mVaoId == 0) {
-        glGenVertexArrays(1, &mVaoId);
-    }
-
-    return true;
+Shader::~Shader() {
+    if (program)
+        glDeleteProgram(program);
+    if (vao)
+        glDeleteVertexArrays(1, &vao);
 }
-
-
-bool Shader::initFromFiles(
-    const std::string& name,
-    const std::string& vertexFileName,
-    const std::string& fragmentFileName) 
-{
-    auto loadStrFromFile = [](const std::string& filename) -> std::string {
-        if (filename.empty()) {
-            return "";
-        }
-
-        std::ifstream t(filename);
-        return std::string((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
-    };
-
-    return init(name, loadStrFromFile(vertexFileName), loadStrFromFile(fragmentFileName));
+void Shader::init(const std::string &name, const char *vertex, const char *fragment) {
+    program = link(name, {{GL_VERTEX_SHADER, vertex}, {GL_FRAGMENT_SHADER, fragment}});
+    glGenVertexArrays(1, &vao);
 }
-
-bool Shader::initCompute(const std::string& name, const std::string& compShaderCode)
-{
-    GLuint computeShader = createShader(GL_COMPUTE_SHADER, name, compShaderCode);
-
-    if (!computeShader) {
-        return false;
-    }
-
-    mName = name;
-    mProgram = glCreateProgram();
-
-    glAttachShader(mProgram, computeShader);
-    glLinkProgram(mProgram);
-
-    GLint status;
-    glGetProgramiv(mProgram, GL_LINK_STATUS, &status);
-
-    if (status != GL_TRUE) {
-        char buffer[512];
-        glGetProgramInfoLog(mProgram, 512, nullptr, buffer);
-        LOGE("Linker error in \"{}\":\n{}", mName, buffer);
-        mProgram = 0;
-        throw std::runtime_error("Shader linking failed!");
-    }
-
-    glDeleteShader(computeShader);
-
-    return true;
+void Shader::initCompute(const std::string &name, const char *source) {
+    program = link(name, {{GL_COMPUTE_SHADER, source}});
 }
-
-
-void Shader::bind()
-{
-    glUseProgram(mProgram);
-}
-
-void Shader::release()
-{
-    glDeleteProgram(mProgram);          mProgram = 0;
-    glDeleteShader(mVertexShader);      mVertexShader = 0;
-    glDeleteShader(mFragmentShader);    mFragmentShader = 0;
-    glDeleteVertexArrays(1, &mVaoId);   mVaoId = 0;
-}
-
-GLint Shader::uniform(const std::string& name) const {
-    GLint id = glGetUniformLocation(mProgram, name.c_str());
-    
-    if (id == -1) {
-        LOGW("Can not find uniform: {}", name);
-    }
-    
+GLint Shader::location(const char *key) {
+    const auto found = locations.find(key);
+    if (found != locations.end())
+        return found->second;
+    const auto id = glGetUniformLocation(program, key);
+    locations.emplace(key, id);
     return id;
 }
-
-void Shader::drawTriangle()
-{
-    // Even though we populate vertices' positions and uv coordinates from vertex ID directly,
-    // we still need a dummy VAO on Mac OS for rendering.
-    glBindVertexArray(mVaoId);
+void Shader::drawTriangle() const {
+    glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
 }
-
-void Shader::compute(GLuint numGroupX, GLuint numGroupY, GLuint numGroupZ)
-{
-    glDispatchCompute(numGroupX, numGroupY, numGroupZ);
-}
-
-}  // namespace baktsiu
+} // namespace baktsiu

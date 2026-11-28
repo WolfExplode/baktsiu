@@ -1,12 +1,10 @@
 # Collect source files to be compiled with our own app together.
 file(GLOB SRC_FILES imgui/*.h imgui/*.cpp)
+list(FILTER SRC_FILES EXCLUDE REGEX "imgui_demo\\.cpp$")
 set(IMGUI_SRC_FILES ${SRC_FILES} PARENT_SCOPE)
 
 file(GLOB SRC_FILES gl3w/GL/*.h gl3w/GL/*.c)
 set(GL3W_SRC_FILES ${SRC_FILES} PARENT_SCOPE)
-
-file(GLOB SRC_FILES docopt/*.h docopt/*.cpp)
-set(DOCOPT_SRC_FILES ${SRC_FILES} PARENT_SCOPE)
 
 # Build GLFW
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL " " FORCE)
@@ -21,7 +19,11 @@ set_property(TARGET glfw PROPERTY FOLDER "Dependencies")
 if(USE_OPENEXR)
     if(WIN32)
         # Build ZLIB on Windows (requirement for OpenEXR)
-        add_subdirectory(zlib EXCLUDE_FROM_ALL)
+        set(zlib_sources adler32 compress crc32 deflate gzclose gzlib gzread gzwrite
+            infback inffast inflate inftrees trees uncompr zutil)
+        list(TRANSFORM zlib_sources PREPEND "zlib/")
+        list(TRANSFORM zlib_sources APPEND ".c")
+        add_library(zlibstatic STATIC ${zlib_sources})
 
         set(ZLIB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/zlib" CACHE PATH " " FORCE)
         # zlib uses '_d' suffix for the static debug library, and this makes us hard to set
@@ -46,13 +48,6 @@ if(USE_OPENEXR)
     add_subdirectory(openexr EXCLUDE_FROM_ALL)
     set_property(TARGET IexMath IlmThread Half Iex Imath IlmImf PROPERTY FOLDER "Dependencies")
 endif()
-
-# spdlog
-set(SPDLOG_BUILD_SHARED OFF CACHE BOOL " " FORCE)
-set(SPDLOG_ENABLE_PCH OFF CACHE BOOL " " FORCE)
-set(SPDLOG_NO_EXCEPTIONS ON CACHE BOOL " " FORCE)
-add_subdirectory(spdlog)
-set_property(TARGET spdlog PROPERTY FOLDER "Dependencies")
 
 set(EXT_INCLUDE_DIRS 
     ${CMAKE_CURRENT_SOURCE_DIR} 

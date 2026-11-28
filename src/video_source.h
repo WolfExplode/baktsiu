@@ -1,77 +1,35 @@
-#ifndef BAKTSIU_VIDEO_SOURCE_H_
-#define BAKTSIU_VIDEO_SOURCE_H_
-
-#include "media_source.h"
-#include "mpv_gl_player.h"
-
+#pragma once
+#include <GL/gl3w.h>
+#include <atomic>
 #include <memory>
 #include <string>
 
 struct GLFWwindow;
+struct mpv_handle;
+struct mpv_render_context;
+namespace baktsiu {
+class VideoSource {
+  public:
+    static bool accepts(const std::string &path);
+    bool open(GLFWwindow *window, const std::string &path);
+    ~VideoSource();
+    // Poll pending metadata and upload a frame only when mpv has one ready.
+    bool update(double target, bool play);
+    double durationSec() const { return duration; }
+    double frameDurationSec() const { return period; }
+    int width() const { return w; }
+    int height() const { return h; }
+    GLuint texId() const { return texture; }
+    std::string error;
 
-namespace baktsiu
-{
-
-// MediaSource backed by a libmpv video stream.
-// Owns the MpvGlPlayer and the GL texture the player renders into.
-// All methods follow the MpvGlPlayer convention: must be called from the GL thread.
-class VideoSource : public MediaSource
-{
-public:
-    VideoSource();
-    ~VideoSource() override;
-
-    VideoSource(const VideoSource&)            = delete;
-    VideoSource& operator=(const VideoSource&) = delete;
-
-    // Construct a stub (path stored, no decoder opened yet).
-    explicit VideoSource(std::string path);
-
-    bool open(GLFWwindow* window, const std::string& path);
-    void close();
-    bool isOpen() const;
-
-    // ---- MediaSource interface ----
-    GLuint      texId()    const override { return mTexture; }
-    Vec2f       size()     const override;
-    std::string filename() const override;
-    std::string filepath() const override;
-    uint8_t     id()       const override { return 0; }
-    bool        isVideo()  const override { return true; }
-
-    // ---- Texture lifecycle ----
-    // (Re)create the GL texture to match the current player dimensions.
-    void ensureTexture();
-    // Render the latest decoded frame into the internal texture.
-    void upload();
-
-    // ---- Forward the full MpvGlPlayer API so existing call sites compile unchanged ----
-    int    width()  const;
-    int    height() const;
-    float  displayWidthForAspect()  const;
-    float  displayHeightForAspect() const;
-    double durationSec()            const;
-    bool   hasReliableDuration()    const;
-    double positionSec()            const;
-    double frameDurationSec()       const;
-    void   seek(double seconds, bool flushStreams = true);
-    bool   decodeFrame(bool fastEventDrain = false);
-    bool   decodeFrameThrough(double targetSec, int maxReadSamplesCap = 0);
-    bool   lazyProbePresentationDuration();
-    void   setPipelineTimingLog(bool on);
-    float  lastSeekMs()               const;
-    float  lastSeekFlushMs()          const;
-    float  lastSeekSetPosMs()         const;
-    float  lastDecodeThroughMs()      const;
-    int    lastDecodeThroughReads()   const;
-    bool   lastDecodeThroughHitCap()  const;
-
-private:
-    std::unique_ptr<MpvGlPlayer> mPlayer;
-    GLuint      mTexture  = 0;
-    std::string mFilepath;
+  private:
+    mpv_handle *player = nullptr;
+    mpv_render_context *render = nullptr;
+    GLuint framebuffer = 0, texture = 0;
+    int w = 0, h = 0;
+    double duration = 0, period = 1. / 30., previousTarget = -1;
+    bool loaded = false, running = false, seeking = false;
+    double lastSeek = -1;
+    std::atomic_bool newFrame{false};
 };
-
-}  // namespace baktsiu
-
-#endif  // BAKTSIU_VIDEO_SOURCE_H_
+} // namespace baktsiu

@@ -8,7 +8,7 @@
 #include <GL/gl3w.h>
 
 #include "common.h"
-#include "colour.h"
+
 
 namespace baktsiu
 {
@@ -60,7 +60,8 @@ public:
 
     // Advance animated textures (deltaTimeSec in seconds).
     // Default: no-op for still images.
-    virtual void    tick(float /*deltaTimeSec*/) {}
+    virtual bool tick(float) { return false; }
+    virtual bool animated() const { return false; }
 
     // Release internal graphics resources.
     virtual void    release();
@@ -119,11 +120,11 @@ public:
     void    unbind();
 
 private:
-    Vec2i   mSize;
+    Vec2i   mSize{0};
     GLuint  mFboId = 0;
     GLuint  mRboId = 0;
     GLuint  mTexId = 0;
-    GLenum  mImageFormat;
+    GLenum  mImageFormat = 0;
     GLenum  mPixelDataType;
     bool    mUseLinearFilter = true;
 };

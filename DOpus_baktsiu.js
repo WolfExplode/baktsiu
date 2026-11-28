@@ -7,7 +7,7 @@
 // and tab.selected_files (not Tab.selected / raw Item.realpath strings) to
 // avoid 0x8000ffff COM issues in JScript.
 
-var BAKTSIU_EXE = "C:\\Users\\WXP\\Documents\\GitHub\\baktsiu\\build\\src\\Release\\baktsiu.exe";
+var BAKTSIU_EXE = "C:\\Users\\WXP\\Documents\\GitHub\\baktsiu\\build\\remake\\portable\\baktsiu.exe";
 
 function addSelectedFiles(tab, paths, seen) {
     if (!tab || !tab.visible || tab.selstats.selfiles === 0) {

@@ -81,9 +81,12 @@ vec3 decode(vec3 color, int type)
     if (type == 5) { // sRGB
         bvec3 isSmall = lessThanEqual(color, vec3(0.04045));
         color = mix(pow((color + vec3(0.055)) / 1.055, vec3(2.4)), color / 12.92, isSmall);
-    } else if (type == 4) { // BT.709
+    } else if (type == 4 || type == 1) { // BT.709 / BT.2020
         bvec3 isSmall = lessThanEqual(color, vec3(0.081));
         color = mix(pow((color + vec3(0.099)) / 1.099, vec3(1 / 0.45)), color / 4.5, isSmall);
+    } else if (type == 2) { // Inverse HLG OETF, scene relative.
+        color = mix((exp((color - 0.55991073) / 0.17883277) + 0.28466892) / 12.0,
+                    color * color / 3.0, lessThanEqual(color, vec3(0.5)));
     } else if (type == 3) { // BT.2100 PQ == ST.2084
         color = ST2084_2_Y(color, 10000.0);
     }
@@ -103,7 +106,7 @@ vec3 inputTransform(vec3 color, int type)
         color = mul(BT2020_2_AP1_MAT, color);
     }
 
-    // When type == 3, ACES AP1. It's alread in AP1, just bypass the color.
+    if (type == 3) color = mul(mat3(1.4514393,-0.2365107,-0.2149286, -0.0765538,1.1762297,-0.0996759, 0.0083161,-0.0060324,0.9977163), color);
     return color;
 }
 

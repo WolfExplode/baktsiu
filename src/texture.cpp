@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <fstream>
+#include <filesystem>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 #if defined(_WIN32) && defined(_MSC_VER)
 // Without this, stbi__fopen uses fopen_s with the process ANSI code page. UTF-8 paths from
@@ -17,6 +20,7 @@
 #include <ImfRgba.h>
 #include <ImfRgbaFile.h>
 #include <ImfTestFile.h>
+#include <ImfStdIO.h>
 #include <thread>
 #endif
 
@@ -48,29 +52,23 @@
 namespace baktsiu
 {
 
+static std::vector<uint8_t> readBytes(const std::string& path) {
+    std::ifstream file(std::filesystem::u8path(path),std::ios::binary | std::ios::ate);
+    const std::streamoff length=file.tellg();
+    if (length<=0) return {};
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()),length)) return {};
+    return bytes;
+}
+
 class AnimatedGifTexture final : public Texture
 {
 public:
     bool loadFromFile(const std::string& filepath) override
     {
-        // Read file into memory so we can use stb's GIF API.
-        std::ifstream in(filepath, std::ios::binary);
-        if (!in) {
-            return false;
-        }
-        in.seekg(0, std::ios::end);
-        const std::streamoff sizeOff = in.tellg();
-        if (sizeOff <= 0) {
-            return false;
-        }
-        in.seekg(0, std::ios::beg);
-
-        std::vector<stbi_uc> bytes(static_cast<size_t>(sizeOff));
-        in.read(reinterpret_cast<char*>(bytes.data()), sizeOff);
-        if (!in) {
-            return false;
-        }
-
+        const auto bytes=readBytes(filepath);
+        if (bytes.empty() || bytes.size()>INT_MAX) return false;
         int* delays = nullptr;
         int x = 0, y = 0, z = 0, comp = 0;
         stbi_uc* allFrames = stbi_load_gif_from_memory(
@@ -85,14 +83,8 @@ public:
             return false;
         }
 
-        const size_t frameBytes = static_cast<size_t>(x) * static_cast<size_t>(y) * 4u;
-        mFrames.clear();
-        mFrames.reserve(static_cast<size_t>(z));
-        for (int i = 0; i < z; ++i) {
-            const stbi_uc* src = allFrames + static_cast<size_t>(i) * frameBytes;
-            mFrames.emplace_back(src, src + frameBytes);
-        }
-
+        mFrames.reset(allFrames);
+        frameBytes=static_cast<size_t>(x)*y*4;
         mDelaysMs.assign(static_cast<size_t>(z), 0);
         if (delays) {
             for (int i = 0; i < z; ++i) {
@@ -106,8 +98,6 @@ public:
                 mDelaysMs[static_cast<size_t>(i)] = 100;
             }
         }
-
-        stbi_image_free(allFrames);
 
         mWidth = x;
         mHeight = y;
@@ -132,9 +122,8 @@ public:
 
     bool upload() override
     {
-        ScopeMarker(__FUNCTION__);
 
-        if (mFrames.empty() || mWidth <= 0 || mHeight <= 0) {
+        if (!mFrames || mWidth <= 0 || mHeight <= 0) {
             return false;
         }
 
@@ -146,18 +135,18 @@ public:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-        glTexStorage2D(GL_TEXTURE_2D, 1, mImageFormat, mWidth, mHeight);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mWidth, mHeight, GL_RGBA, mPixelDataType,
-                        mFrames[0].data());
+        glTexImage2D(GL_TEXTURE_2D, 0, mImageFormat, mWidth, mHeight, 0, GL_RGBA, mPixelDataType,
+                        mFrames.get());
 
         mUploadedFrame = 0;
         return true;
     }
 
-    void tick(float deltaTimeSec) override
+    bool animated() const override { return mDelaysMs.size() > 1; }
+    bool tick(float deltaTimeSec) override
     {
-        if (mTexId == 0 || mFrames.size() <= 1) {
-            return;
+        if (mTexId == 0 || mDelaysMs.size() <= 1) {
+            return false;
         }
 
         const float dtMs = deltaTimeSec * 1000.0f;
@@ -167,24 +156,25 @@ public:
         int advanced = 0;
         while (mTimeBankMs >= static_cast<float>(mDelaysMs[mCurFrame]) && advanced < 64) {
             mTimeBankMs -= static_cast<float>(mDelaysMs[mCurFrame]);
-            mCurFrame = (mCurFrame + 1) % static_cast<int>(mFrames.size());
+            mCurFrame = (mCurFrame + 1) % static_cast<int>(mDelaysMs.size());
             ++advanced;
         }
 
         if (mCurFrame == mUploadedFrame) {
-            return;
+            return false;
         }
 
         glBindTexture(GL_TEXTURE_2D, mTexId);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mWidth, mHeight, GL_RGBA, mPixelDataType,
-                        mFrames[static_cast<size_t>(mCurFrame)].data());
+                        mFrames.get()+static_cast<size_t>(mCurFrame)*frameBytes);
         mUploadedFrame = mCurFrame;
+        return true;
     }
 
     void release() override
     {
         Texture::release();
-        mFrames.clear();
+        mFrames.reset();
         mDelaysMs.clear();
         mCurFrame = 0;
         mUploadedFrame = -1;
@@ -192,7 +182,8 @@ public:
     }
 
 private:
-    std::vector<std::vector<uint8_t>> mFrames;
+    std::unique_ptr<uint8_t, decltype(&stbi_image_free)> mFrames{nullptr,stbi_image_free};
+    size_t frameBytes=0;
     std::vector<int> mDelaysMs;
     int mCurFrame = 0;
     int mUploadedFrame = -1;
@@ -205,28 +196,13 @@ class DdsTexture final : public Texture
 public:
     bool loadFromFile(const std::string& filepath) override
     {
-        // Read through stbi__fopen so UTF-8 paths work on Windows (gli uses plain fopen).
-        std::vector<char> bytes;
-        FILE* f = stbi__fopen(filepath.c_str(), "rb");
-        if (!f) {
-            return false;
-        }
-        if (fseek(f, 0, SEEK_END) == 0) {
-            const long size = ftell(f);
-            if (size > 0 && fseek(f, 0, SEEK_SET) == 0) {
-                bytes.resize(static_cast<size_t>(size));
-                if (fread(bytes.data(), 1, bytes.size(), f) != bytes.size()) {
-                    bytes.clear();
-                }
-            }
-        }
-        fclose(f);
+        const auto bytes=readBytes(filepath);
         if (bytes.empty()) {
             return false;
         }
 
         // Cubemaps and arrays: only the first face/layer is shown.
-        gli::texture2d tex(gli::load_dds(bytes.data(), bytes.size()));
+        gli::texture2d tex(gli::load_dds(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
         if (tex.empty()) {
             return false;
         }
@@ -286,19 +262,16 @@ public:
         glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzle);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-        glTexStorage2D(GL_TEXTURE_2D, static_cast<GLint>(mGliTex.levels()), fmt.Internal, ext0.x, ext0.y);
+
 
         for (std::size_t level = 0; level < mGliTex.levels(); ++level) {
             const gli::texture2d::extent_type ext = mGliTex.extent(level);
             if (gli::is_compressed(mGliTex.format())) {
-                glCompressedTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(level),
-                    0, 0, ext.x, ext.y,
-                    fmt.Internal,
+                glCompressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), fmt.Internal, ext.x, ext.y, 0,
                     static_cast<GLsizei>(mGliTex.size(level)),
                     mGliTex.data(0, 0, level));
             } else {
-                glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(level),
-                    0, 0, ext.x, ext.y,
+                glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), fmt.Internal, ext.x, ext.y, 0,
                     fmt.External, fmt.Type,
                     mGliTex.data(0, 0, level));
             }
@@ -486,7 +459,7 @@ namespace {
 
 bool loadTiffFromFile(const std::string& filepath, int& width, int& height, uint8_t*& buffer)
 {
-    TIFF* tif = TIFFOpen(filepath.c_str(), "r");
+    TIFF* tif = TIFFOpenW(std::filesystem::u8path(filepath).c_str(), "r");
     if (!tif) {
         return false;
     }
@@ -526,12 +499,6 @@ bool loadTiffFromFile(const std::string& filepath, int& width, int& height, uint
         memcpy(bot, tmp.data(), rowBytes);
     }
 
-    // libtiff RGBA is actually ABGR on little-endian; swizzle R↔B.
-    for (size_t i = 0; i < pixelCount; ++i) {
-        uint8_t* p = buffer + i * 4;
-        std::swap(p[0], p[2]);
-    }
-
     width  = static_cast<int>(w);
     height = static_cast<int>(h);
     return true;
@@ -545,7 +512,8 @@ namespace {
 
 bool loadSvgFromFile(const std::string& filepath, int& width, int& height, uint8_t*& buffer)
 {
-    auto document = lunasvg::Document::loadFromFile(filepath);
+    std::ifstream input(std::filesystem::u8path(filepath),std::ios::binary);
+    auto document = lunasvg::Document::loadFromData(std::string(std::istreambuf_iterator<char>(input),{}));
     if (!document) {
         return false;
     }
@@ -563,26 +531,8 @@ bool loadSvgFromFile(const std::string& filepath, int& width, int& height, uint8
         return false;
     }
 
-    // lunasvg bitmap is ARGB32 premultiplied — convert to straight RGBA8.
-    const uint32_t* src = reinterpret_cast<const uint32_t*>(bitmap.data());
-    uint8_t* dst = buffer;
-    for (size_t i = 0; i < pixelCount; ++i) {
-        const uint32_t px = src[i];
-        uint8_t a = static_cast<uint8_t>(px >> 24);
-        uint8_t r = static_cast<uint8_t>(px >> 16);
-        uint8_t g = static_cast<uint8_t>(px >>  8);
-        uint8_t b = static_cast<uint8_t>(px);
-        if (a > 0 && a < 255) {
-            r = static_cast<uint8_t>((r * 255u) / a);
-            g = static_cast<uint8_t>((g * 255u) / a);
-            b = static_cast<uint8_t>((b * 255u) / a);
-        }
-        dst[i * 4 + 0] = r;
-        dst[i * 4 + 1] = g;
-        dst[i * 4 + 2] = b;
-        dst[i * 4 + 3] = a;
-    }
-
+    bitmap.convertToRGBA();
+    memcpy(buffer,bitmap.data(),pixelCount*4);
     return true;
 }
 
@@ -660,7 +610,9 @@ ImageType Texture::getImageType(const std::string &filepath)
     }
 
 #ifdef USE_OPENEXR
-    if (Imf::isOpenExrFile(filepath.c_str())) {
+    unsigned char magic[4]{};
+    rewind(f);
+    if (fread(magic, 1, 4, f) == 4 && memcmp(magic, "\x76\x2f\x31\x01", 4) == 0) {
         type = ImageType::OPENEXR;
     }
 #endif
@@ -748,27 +700,49 @@ bool Texture::loadFromFile(const std::string& filepath)
     ImageType imageType = getImageType(filepath);
 
     uint8_t* buffer = nullptr;
-    if (imageType == ImageType::HDR) {
-        PushRangeMarker(__FUNCTION__);
+    if (imageType == ImageType::ICO || imageType == ImageType::Unknown) {
+        using Microsoft::WRL::ComPtr;
+        const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        struct Apartment { HRESULT hr; ~Apartment(){ if(SUCCEEDED(hr)) CoUninitialize(); } } apartment{init};
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICFormatConverter> converter;
+        UINT w=0,h=0;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->CreateDecoderFromFilename(std::filesystem::u8path(filepath).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder)) ||
+            FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetSize(&w,&h)) || !w || !h || uint64_t(w)*h>UINT_MAX/4 ||
+            FAILED(factory->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))) return false;
+        buffer=static_cast<uint8_t*>(stbi__malloc(w*h*4));
+        if (!buffer) return false;
+        if (FAILED(converter->CopyPixels(nullptr,w*4,w*h*4,buffer))) { stbi_image_free(buffer); return false; }
+        mWidth=w; mHeight=h; mChannelNum=4;
+    } else if (imageType == ImageType::HDR) {
         buffer = reinterpret_cast<uint8_t*>(stbi_loadf(filepath.c_str(), &mWidth, &mHeight, &mChannelNum, 4));
         mPixelDataType = GL_FLOAT;
         mImageFormat = GL_RGBA16F;
-        PopRangeMarker();
     }
 #ifdef USE_OPENEXR
     else if (imageType == ImageType::OPENEXR) {
-        Imf::setGlobalThreadCount(std::thread::hardware_concurrency());
+        Imf::setGlobalThreadCount(2);
 
-        Imf::RgbaInputFile file(filepath.c_str());
+        std::ifstream input(std::filesystem::u8path(filepath), std::ios::binary);
+        Imf::StdIFStream stream(input, filepath.c_str());
+        Imf::RgbaInputFile file(stream);
         Imath::Box2i dw = file.dataWindow();
 
         mWidth = dw.max.x - dw.min.x + 1;
         mHeight = dw.max.y - dw.min.y + 1;
         mChannelNum = 4;
-        buffer = (uint8_t*)stbi__malloc_mad4(mWidth, mHeight, mChannelNum, sizeof(Imf::Rgba), 0);
+        std::unique_ptr<uint8_t, decltype(&stbi_image_free)> pixels(
+            static_cast<uint8_t*>(stbi__malloc_mad3(mWidth, mHeight, sizeof(Imf::Rgba), 0)), stbi_image_free);
+        if (!pixels) return false;
+        buffer = pixels.get();
 
         file.setFrameBuffer((Imf::Rgba*)buffer - dw.min.x - dw.min.y * mWidth, 1, mWidth);
         file.readPixels(dw.min.y, dw.max.y);
+        pixels.release();
         
         mPixelDataType = GL_HALF_FLOAT;
         mImageFormat = GL_RGBA16F;
@@ -776,23 +750,7 @@ bool Texture::loadFromFile(const std::string& filepath)
 #endif
 #ifdef USE_JXL
     else if (imageType == ImageType::JXL) {
-        std::ifstream in(filepath, std::ios::binary);
-        if (!in) {
-            return false;
-        }
-        in.seekg(0, std::ios::end);
-        const std::streamoff sizeOff = in.tellg();
-        if (sizeOff <= 0) {
-            return false;
-        }
-        in.seekg(0, std::ios::beg);
-
-        std::vector<uint8_t> bytes(static_cast<size_t>(sizeOff));
-        in.read(reinterpret_cast<char*>(bytes.data()), sizeOff);
-        if (!in) {
-            return false;
-        }
-
+        const auto bytes=readBytes(filepath);
         if (!loadJxlFromMemory(bytes, mWidth, mHeight, buffer)) {
             return false;
         }
@@ -804,23 +762,7 @@ bool Texture::loadFromFile(const std::string& filepath)
 #endif
 #ifdef USE_AVIF
     else if (imageType == ImageType::AVIF) {
-        std::ifstream in(filepath, std::ios::binary);
-        if (!in) {
-            return false;
-        }
-        in.seekg(0, std::ios::end);
-        const std::streamoff sizeOff = in.tellg();
-        if (sizeOff <= 0) {
-            return false;
-        }
-        in.seekg(0, std::ios::beg);
-
-        std::vector<uint8_t> bytes(static_cast<size_t>(sizeOff));
-        in.read(reinterpret_cast<char*>(bytes.data()), sizeOff);
-        if (!in) {
-            return false;
-        }
-
+        const auto bytes=readBytes(filepath);
         if (!loadAvifFromMemory(bytes, mWidth, mHeight, buffer)) {
             return false;
         }
@@ -832,20 +774,18 @@ bool Texture::loadFromFile(const std::string& filepath)
 #endif
 #ifdef USE_WEBP
     else if (imageType == ImageType::WEBP) {
-        std::ifstream in(filepath, std::ios::binary);
-        if (!in) {
+        // Use the same UTF-8-aware file open as WebP format detection.
+        std::unique_ptr<FILE, decltype(&fclose)> in(stbi__fopen(filepath.c_str(), "rb"), fclose);
+        if (!in || fseek(in.get(), 0, SEEK_END) != 0) {
             return false;
         }
-        in.seekg(0, std::ios::end);
-        const std::streamoff sizeOff = in.tellg();
-        if (sizeOff <= 0) {
+        const long size = ftell(in.get());
+        if (size <= 0 || fseek(in.get(), 0, SEEK_SET) != 0) {
             return false;
         }
-        in.seekg(0, std::ios::beg);
 
-        std::vector<uint8_t> bytes(static_cast<size_t>(sizeOff));
-        in.read(reinterpret_cast<char*>(bytes.data()), sizeOff);
-        if (!in) {
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        if (fread(bytes.data(), 1, bytes.size(), in.get()) != bytes.size()) {
             return false;
         }
 
@@ -910,7 +850,6 @@ bool Texture::reloadFile()
 
 bool Texture::upload()
 {
-    ScopeMarker(__FUNCTION__);
 
     if (!mBuffer) {
         return false;
@@ -930,8 +869,7 @@ bool Texture::upload()
     // Upload pixels into texture
     //glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, mWidth, mHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, mBuffer);
 
-    glTexStorage2D(GL_TEXTURE_2D, 1, mImageFormat, mWidth, mHeight);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mWidth, mHeight, GL_RGBA, mPixelDataType, mBuffer);
+    glTexImage2D(GL_TEXTURE_2D, 0, mImageFormat, mWidth, mHeight, 0, GL_RGBA, mPixelDataType, mBuffer);
 
     stbi_image_free(mBuffer);
     mBuffer = nullptr;
@@ -997,6 +935,7 @@ bool    RenderTexture::bindAsOutput(const Vec2i& size, GLenum imageFormat)
     }
 #endif
 
+    mUseLinearFilter = true;
     mSize = size;
     mImageFormat = imageFormat;
 
@@ -1010,6 +949,8 @@ void    RenderTexture::release()
 
     mTexId = 0;
     mFboId = 0;
+    mSize = Vec2i(0);
+    mImageFormat = 0;
 }
 
 void    RenderTexture::bindAsInput(bool useLinearFilter)

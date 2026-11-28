@@ -15,7 +15,7 @@ void main()
     
     if (gid.x < uImageSize.x && gid.y < uImageSize.y)
     {
-        vec4 color = imageLoad(uImage, ivec2(gid)) * uValueScale;
+        vec4 color = clamp(imageLoad(uImage, ivec2(gid)), 0.0, 1.0) * uValueScale;
         
         imageAtomicAdd(uHistogram, ivec2(color.r, 0), 1);
         imageAtomicAdd(uHistogram, ivec2(color.g + 256, 0), 1);
