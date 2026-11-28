@@ -3,9 +3,22 @@
 #include "library.h"
 #include "media_loader.h"
 #include "video_source.h"
+#include <optional>
 #include <unordered_map>
 
 namespace baktsiu {
+struct WindowDrag {
+    Vec2i cursorAtPress{}, windowAtPress{};
+    bool pastThreshold = false;
+
+    Vec2i position(Vec2i screenCursor, float threshold) {
+        const auto delta = screenCursor - cursorAtPress;
+        if (glm::length(Vec2f(delta)) >= threshold)
+            pastThreshold = true;
+        return pastThreshold ? windowAtPress + delta : windowAtPress;
+    }
+};
+
 class Viewer {
   public:
     explicit Viewer(GLFWwindow *window);
@@ -36,6 +49,7 @@ class Viewer {
     Camera camera, beforeSniper;
     Vec2f zoomAnchor{}, zoomCenter{}, panResidual{};
     bool zoomAnchorLocked = false;
+    std::optional<WindowDrag> windowDrag;
     bool inspector = false, fit = true, sniper = false, splitting = false;
     bool playing = false, loop = false, help = false;
     int settle = 3;

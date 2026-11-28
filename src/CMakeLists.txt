@@ -17,6 +17,9 @@ endif()
 if(EXISTS "${PROJECT_SOURCE_DIR}/ext/gli/gli/gli.hpp")
     target_compile_definitions(viewer_core PUBLIC USE_DDS)
     target_include_directories(viewer_core BEFORE PUBLIC ${PROJECT_SOURCE_DIR}/ext/gli/external ${PROJECT_SOURCE_DIR}/ext/gli)
+else()
+    find_path(GLM_INCLUDE_DIR glm/glm.hpp REQUIRED)
+    target_include_directories(viewer_core PUBLIC "${GLM_INCLUDE_DIR}")
 endif()
 
 # Embed GLSL as adjacent string literals to stay within MSVC's literal size limit.

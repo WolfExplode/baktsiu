@@ -1,6 +1,5 @@
 # Collect source files to be compiled with our own app together.
 file(GLOB SRC_FILES imgui/*.h imgui/*.cpp)
-list(FILTER SRC_FILES EXCLUDE REGEX "imgui_demo\\.cpp$")
 set(IMGUI_SRC_FILES ${SRC_FILES} PARENT_SCOPE)
 
 file(GLOB SRC_FILES gl3w/GL/*.h gl3w/GL/*.c)

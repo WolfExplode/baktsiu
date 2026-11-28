@@ -7,9 +7,6 @@
 [submodule "ext/zlib"]
 	path = ext/zlib
 	url = https://github.com/madler/zlib.git
-[submodule "ext/spdlog"]
-	path = ext/spdlog
-	url = https://github.com/gabime/spdlog.git
 [submodule "ext/gli"]
 	path = ext/gli
 	url = https://github.com/g-truc/gli.git

@@ -408,6 +408,23 @@ void Viewer::input() {
         center.x = canvas.x * (side ? (1 + display.split) * .5f : display.split * .5f);
     const bool hovering =
         cursor.x >= 0 && cursor.y >= 0 && cursor.x < canvas.x && cursor.y < canvas.y && !io.WantCaptureMouse;
+    if (!ImGui::IsMouseDown(1) || ImGui::IsMouseDown(0) || ImGui::IsMouseDown(2) || io.KeyShift ||
+        !glfwGetWindowAttrib(window, GLFW_FOCUSED) || glfwGetWindowAttrib(window, GLFW_MAXIMIZED)) {
+        windowDrag.reset();
+    } else if (windowDrag || (hovering && ImGui::IsMouseClicked(1))) {
+        POINT point;
+        if (GetCursorPos(&point)) {
+            const Vec2i screen(point.x, point.y);
+            int x, y;
+            glfwGetWindowPos(window, &x, &y);
+            if (!windowDrag)
+                windowDrag = WindowDrag{screen, {x, y}};
+            // Moving the window changes client coordinates even if the pointer stays still.
+            const auto target = windowDrag->position(screen, io.MouseDragThreshold);
+            if (windowDrag->pastThreshold && (target.x != x || target.y != y))
+                glfwSetWindowPos(window, target.x, target.y);
+        }
+    }
     auto zoom = [&](float factor) {
         fit = false;
         camera.zoom(factor, cursor, center);
@@ -559,12 +576,6 @@ void Viewer::input() {
             camera.pan[1 - side] += delta;
     } else if (ImGui::IsMouseDown(1) && video && io.KeyShift) {
         time += io.MouseDelta.x * (bounds()[1] - bounds()[0]) / canvas.x;
-    } else if (ImGui::IsMouseDragging(1) && !io.KeyShift) {
-        const auto drag = ImGui::GetMouseDragDelta(1);
-        int x, y;
-        glfwGetWindowPos(window, &x, &y);
-        glfwSetWindowPos(window, x + int(drag.x), y + int(drag.y));
-        ImGui::ResetMouseDragDelta(1);
     }
 }
 void Viewer::overlays() {

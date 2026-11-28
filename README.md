@@ -20,9 +20,9 @@ Use Visual Studio 2022 with the Desktop development with C++ workload, a Windows
 
 ```powershell
 git submodule update --init --recursive
-cmake -S . -B build/remake -G "Visual Studio 17 2022" -A x64
-cmake --build build/remake --config Release --target baktsiu --parallel
-cmake --install build/remake --config Release --component Viewer --prefix build/remake/portable
+cmake -S . -B out/build -G "Visual Studio 17 2022" -A x64
+cmake --build out/build --config Release --target baktsiu --parallel
+cmake --install out/build --config Release --component Viewer --prefix out/portable
 ```
 
 The build includes common raster formats, animated GIF, Radiance HDR, ICO, OpenEXR, SVG, and DDS. Windows Imaging Component also supplies installed system image codecs. CMake downloads a hash-pinned LunaSVG source archive if a local SDK is unavailable.
@@ -34,12 +34,12 @@ The Directory Opus button script accepts selections from multiple visible tabs. 
 ## Verify
 
 ```powershell
-cmake -S . -B build/remake -DBAKTSIU_TESTS=ON
-cmake --build build/remake --config Release --target viewer_tests --parallel
-ctest --test-dir build/remake -C Release --output-on-failure
+cmake -S . -B out/build -DBAKTSIU_TESTS=ON
+cmake --build out/build --config Release --target viewer_tests --parallel
+ctest --test-dir out/build -C Release --output-on-failure
 ```
 
-The tests use a hidden graphics context. They cover legacy sessions, media ordering, GPU color output, histogram edge pixels, Unicode image loading, rendered viewer frames, and exact video seeking when libmpv is enabled.
+The tests use a hidden graphics context. They cover saved sessions, media ordering, GPU color output, histogram edge pixels, Unicode image loading, rendered viewer frames, and exact video seeking when libmpv is enabled.
 
 ## Code
 

@@ -12,4 +12,4 @@ Then copy (or refresh) from your vcpkg install tree, e.g. `installed\x64-windows
 - `lib/jxl*.lib` → `third_party/libjxl/lib/`
 - Runtime DLLs → `third_party/libjxl/bin/` (`jxl*.dll`, `brotli*.dll`, `hwy.dll`, `lcms2-2.dll`)
 
-CMake: `-DUSE_JXL=ON -DJXL_ROOT=<path-to-this-folder>` (default when unset).
+CMake detects this folder automatically. For an SDK elsewhere, pass `-DJXL_ROOT=<path-to-sdk>`.

@@ -1,6 +1,6 @@
 # libmpv (Windows, MSVC)
 
-Place a **shinchiro** `mpv-dev-*.7z` extract here so this folder matches `MPV_ROOT` in CMake.
+Place a **shinchiro** `mpv-dev-*.7z` extract here for automatic detection.
 
 Expected layout:
 
@@ -9,6 +9,6 @@ Expected layout:
 - `libmpv-2.lib` — MSVC import library (generate from the DLL with `dumpbin` + `lib.exe` if you only have `libmpv.dll.a`)
 - `libmpv-2.def` — optional; used to build `libmpv-2.lib`
 
-CMake: `-DUSE_VIDEO=ON -DMPV_ROOT=<path-to-this-folder>` (or set the `MPV_ROOT` cache variable in your IDE).
+For an SDK elsewhere, pass `-DVIDEO_ROOT=<path-to-sdk>` to CMake.
 
 Release downloads: [mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases).

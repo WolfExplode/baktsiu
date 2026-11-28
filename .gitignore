@@ -1,73 +1,11 @@
-msvc/build
-
-# CMake out-of-source build trees (CMakeCache, generated .vcxproj, MSBuild *.tlog, etc.)
-build/
-build-novideo/
-build_mpv_test/
-
-# MSBuild trace logs (incremental compile state; not source)
-*.tlog
-
-# User-specific files
+/out/
+/build/
+/.vscode/
 *.suo
 *.user
-
-# Visual C++ cache files
-ipch/
-*.aps
-*.ncb
-*.opensdf
-*.sdf
-*.cachefile
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Fortran module files
-*.mod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-# Test files
-test.exr
-test.log
-report.csv
-
-samples/
-.vscode/
-resources/
-vc_proj/
-vc_build/
-
-# imgui
-imgui_log.txt
 imgui*.ini
+imgui_log.txt
 
-# libmpv Windows SDK (local extract of shinchiro mpv-dev *.7z; see third_party/mpv/README.md)
-third_party/mpv/*
-!third_party/mpv/README.md
-
-# libjxl from vcpkg (see third_party/libjxl/README.md)
-third_party/libjxl/*
-!third_party/libjxl/README.md
+# Locally supplied codec SDKs
+/third_party/*/*
+!/third_party/*/README.md

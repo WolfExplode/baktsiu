@@ -231,6 +231,11 @@ int main(int argc, char **argv) {
     try {
         Temp tmp;
         libraryTests(tmp.dir);
+        WindowDrag drag{{25, 40}, {-75, 10}};
+        check(drag.position({27, 41}, 6) == Vec2i(-75, 10), "right click stays below drag threshold");
+        check(drag.position({-55, 100}, 6) == Vec2i(-155, 70), "drag tracks pointer across screen origin");
+        check(drag.position({-55, 100}, 6) == Vec2i(-155, 70), "stationary pointer holds moved window");
+        check(drag.position({27, 41}, 6) == Vec2i(-73, 11), "drag tracks back inside initial threshold");
         check(glfwInit(), "GLFW initialization");
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         const bool fallback = argc > 1 && std::string_view(argv[1]) == "--gl33";
