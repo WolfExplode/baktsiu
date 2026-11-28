@@ -4,17 +4,17 @@ Drop images, videos, or a saved `.bts` session into the window. Press **Tab** to
 
 **Split** overlays the pair with a movable divider. **Columns** puts each source in its own pane. Pan and zoom apply to both panes. Hold **Alt** while panning to offset one pane, then press **Alt+C** to align the offsets again.
 
-To screen a group of images, keep your preferred image on the left. Press **D** to advance the right candidate and **X** to swap it to the left. Disable **View → Show filenames** to hide viewport and status labels. Close the inspector to hide the file list.
+Press **A/D** or the arrow keys to step the left selection through images. If it reaches the right selection, both advance. Press **X** to exchange the pair. Click the name-tag icon to hide the filenames. Hover over the right edge to peek at the properties panel or click its handle to pin it.
 
 ## Inspect pixels
 
-Hold **Z** over an image for a temporary close-up. At high magnification, the viewport draws a pixel grid and numeric RGB values. The inspector shows pixel coordinates and linear ACES AP1 values after input conversion and exposure adjustment. On supported GPUs it also shows RGB histograms with logarithmic count scaling.
+Hold **Z** for a temporary 72x close-up. At high magnification, the viewport draws a pixel grid and RGB values. The footer shows the pixel coordinates. Expand **Histogram** in the properties panel to inspect the RGB distribution on supported GPUs.
 
-Use **Color** to change exposure, display gamma, output primaries, channel, or ACES tone mapping. The inspector controls input encoding, input primaries and flips independently for each side. Under **Warnings**, select a magenta difference overlay or a heatmap, then enable **Show warnings**. Differences use Lab color distance and account for alpha. Shadow and highlight markers flag clipped values.
+The toolbar contains the output primaries, exposure, gamma, channel and tone-mapping controls. Right-click exposure or gamma to reset it. Click a flip icon to flip the left source or right-click to flip the right source. Right-click an input color property in the panel to change it. Right-click the warning icon to select difference, heatmap, overflow or underflow markers. Click the icon to toggle their display.
 
 ## Compare video
 
-Open two clips with **Split** or **Columns**. The transport controls a shared timeline. Adjust a clip’s **Start (s)** in the inspector to align corresponding events. Each clip holds its first or last frame outside its time range. Playback is silent for visual comparison.
+Open two clips with **Split** or **Columns**. The transport controls a shared timeline. Adjust the left or right offset below the timeline to align corresponding events. Each clip holds its first or last frame outside its time range. Playback is silent for visual comparison.
 
 | Action | Control |
 | --- | --- |
@@ -34,7 +34,7 @@ Open two clips with **Split** or **Columns**. The transport controls a shared ti
 | Play or pause | Space or double-click video |
 | Step one frame | Comma / period |
 | Seek five seconds | Left / right arrow |
-| Scrub from viewport | Shift+right drag, or left drag in single and column views |
+| Scrub from viewport | Shift+right drag, or left drag in single view |
 | Loop / restart | L / R |
 | Move window | Right drag |
 | Show controls | F1 |

@@ -2,11 +2,13 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_internal.h"
+#include "shaders.h"
 #include <GLFW/glfw3.h>
-#include <portable_file_dialogs.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <portable_file_dialogs.h>
 #include <windows.h>
 
 namespace fs = std::filesystem;
@@ -14,6 +16,12 @@ namespace baktsiu {
 namespace {
 constexpr int fixed =
     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+std::string timestamp(double t) {
+    int seconds = int(std::max(0., t));
+    char buffer[40];
+    std::snprintf(buffer, sizeof(buffer), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    return buffer;
+}
 std::string filename(const std::string &path) { return fs::u8path(path).filename().u8string(); }
 bool sessionPath(const fs::path &path) { return _wcsicmp(path.extension().c_str(), L".bts") == 0; }
 void region(const char *name, float x, float y, float w, float h) {
@@ -27,6 +35,51 @@ Viewer::Viewer(GLFWwindow *w) : window(w) {
     glfwSetDropCallback(w, [](GLFWwindow *w, int n, const char **paths) {
         static_cast<Viewer *>(glfwGetWindowUserPointer(w))->open({paths, paths + n});
     });
+}
+Viewer::~Viewer() {
+    for (auto &[path, texture] : thumbnails)
+        glDeleteTextures(1, &texture);
+    thumbnailTarget.release();
+}
+GLuint Viewer::thumbnail(const std::string &path) {
+    if (auto it = thumbnails.find(path); it != thumbnails.end())
+        return it->second;
+    if (!thumbnailPending && !VideoSource::accepts(path)) {
+        thumbnailPending = true;
+        loader.request({2, 0, path});
+    }
+    return 0;
+}
+void Viewer::storeThumbnail(const std::string &path, GLuint texture) {
+    if (thumbnails.size() >= 256 && !thumbnails.contains(path)) {
+        auto entry = thumbnails.begin();
+        glDeleteTextures(1, &entry->second);
+        thumbnails.erase(entry);
+    }
+    GLuint &preview = thumbnails[path];
+    if (!texture)
+        return;
+    if (!thumbnailTarget.id())
+        thumbnailShader.init("Thumbnail", quad_vert,
+                             "#version 330\nin vec2 vUV; out vec4 color; uniform sampler2D source; void "
+                             "main(){color=texture(source,vUV);}");
+    glActiveTexture(GL_TEXTURE0);
+    thumbnailTarget.bindAsOutput({28, 22}, GL_RGBA8);
+    glViewport(0, 0, 28, 22);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    thumbnailShader.bind();
+    thumbnailShader.setUniform("source", 0);
+    thumbnailShader.drawTriangle();
+    if (!preview)
+        glGenTextures(1, &preview);
+    glBindTexture(GL_TEXTURE_2D, preview);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 28, 22, 0);
+    thumbnailTarget.unbind();
 }
 void Viewer::updateFonts() {
     if (!fontsDirty)
@@ -55,7 +108,15 @@ void Viewer::updateFonts() {
     ImFontConfig body;
     body.FontDataOwnedByAtlas = false;
     atlas.AddFontFromMemoryTTF(LockResource(LoadResource(nullptr, resource)),
-                               SizeofResource(nullptr, resource), 16, &body);
+                               SizeofResource(nullptr, resource), 15, &body);
+    static const ImWchar icons[] = {0xf000, 0xf8d9, 0};
+    auto iconResource = FindResourceW(nullptr, MAKEINTRESOURCEW(103), MAKEINTRESOURCEW(10));
+    ImFontConfig icon = body;
+    icon.MergeMode = true;
+    icon.PixelSnapH = true;
+    icon.GlyphMinAdvanceX = 16;
+    atlas.AddFontFromMemoryTTF(LockResource(LoadResource(nullptr, iconResource)),
+                               SizeofResource(nullptr, iconResource), 16, &icon, icons);
     if (glyphRanges.front()) {
         wchar_t windows[MAX_PATH]{};
         GetWindowsDirectoryW(windows, MAX_PATH);
@@ -96,8 +157,15 @@ void Viewer::open(const std::vector<std::string> &files) {
     const auto count = library.paths.size();
     library.append(added);
     fontsDirty = true;
-    if (count >= 2)
+    if (!VideoSource::accepts(added.back())) {
+        library.select(0, int(library.paths.size()) - 1);
+        if (count < 2 && library.paths.size() >= 2)
+            library.selected[1] = 0;
+        camera = {};
+        fit = false;
+    } else if (count >= 2) {
         library.select(display.layout == Layout::Single ? 0 : 1, int(count));
+    }
     if (count < 2 && library.paths.size() >= 2)
         setLayout(Layout::Split);
     settle = 3;
@@ -126,6 +194,8 @@ void Viewer::refresh(int side) {
             return;
         }
         s.video = std::move(video);
+        playing = true;
+        fit = true;
     } else
         loader.request({side, generation, s.path});
 }
@@ -139,6 +209,13 @@ void Viewer::sync() {
     }
     for (auto &result : loader.take()) {
         const int side = result.request.side;
+        if (side == 2) {
+            thumbnailPending = false;
+            storeThumbnail(result.request.path,
+                           result.texture && result.texture->upload() ? result.texture->id() : 0);
+            settle = 2;
+            continue;
+        }
         if (result.request.generation != generations[side])
             continue;
         auto &s = slots[side];
@@ -150,6 +227,7 @@ void Viewer::sync() {
         s.animated = result.animated;
         auto &f = frames[side];
         f.texture = s.image->id();
+        storeThumbnail(s.path, f.texture);
         f.pixels = s.image->size();
         f.displaySize = s.image->size();
         if (!inputProfiles.contains(s.path))
@@ -170,6 +248,8 @@ void Viewer::swap() {
 }
 void Viewer::setLayout(Layout value) {
     display.layout = value;
+    if (library.paths.size() < 2)
+        display.layout = Layout::Single;
     if (value != Layout::Columns)
         camera.pan[1] = camera.pan[0];
 }
@@ -223,7 +303,7 @@ void Viewer::tick(double dt) {
     const auto [lo, hi] = bounds();
     if (!slots[0].video && !slots[1].video)
         playing = false;
-    if (playing) {
+    if (playing && hi - lo > .001) {
         time += dt;
         if (time >= hi) {
             time = loop ? lo : hi;
@@ -258,161 +338,37 @@ void Viewer::fitView() {
     camera.scale = std::clamp(std::min(width / ref.x, canvas.y / ref.y), .001f, 1024.f);
     camera.pan = {Vec2f(0), Vec2f(0)};
 }
-void Viewer::menus() {
-    if (!ImGui::BeginMainMenuBar())
-        return;
-    if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("Open media or session...", "Ctrl+O"))
-            dialog(false);
-        if (ImGui::MenuItem("Export session...", "Ctrl+E"))
-            dialog(true);
-        if (ImGui::MenuItem("Reload selected", "F5"))
-            refresh(0);
-        if (ImGui::MenuItem("Remove selected", "Del"))
-            remove();
-        if (ImGui::MenuItem("Clear list", "Ctrl+Shift+W"))
-            clear();
-        if (ImGui::MenuItem("Undo list change", "Ctrl+Z", false, !history.empty())) {
-            library = std::move(history.back());
-            history.pop_back();
-            fontsDirty = true;
-        }
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("View")) {
-        if (ImGui::MenuItem("Fit to window", "Shift+F"))
-            fit = true;
-        if (ImGui::MenuItem("Actual pixels", "F")) {
-            fit = false;
-            camera = {};
-        }
-        ImGui::MenuItem("Show filenames", nullptr, &display.names);
-        ImGui::MenuItem("Linear filtering", "Q", &display.smooth);
-        ImGui::MenuItem("Tile image", nullptr, &display.tile);
-        if (ImGui::MenuItem("Synchronize column offsets", "Alt+C"))
-            camera.pan[1] = camera.pan[0];
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Color")) {
-        ImGui::SetNextItemWidth(160);
-        if (ImGui::SliderFloat("Exposure", &display.exposure, -8, 8, "%.1f EV"))
-            frames[0].dirty = frames[1].dirty = true;
-        ImGui::SetNextItemWidth(160);
-        ImGui::SliderFloat("Gamma", &display.gamma, 1, 2.8f, "%.2f");
-        ImGui::Checkbox("ACES tone mapping", &display.tone);
-        ImGui::Combo("Channel", &display.channel, "RGB\0Red\0Green\0Blue\0Luminance\0L*\0a*\0b*\0Alpha\0");
-        ImGui::Combo("Output", &display.output, "sRGB\0Display P3\0BT.2020\0");
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Warnings")) {
-        ImGui::Checkbox("Show warnings (W)", &display.markers);
-        ImGui::Combo("Compare", &display.difference, "Off\0Difference\0Heatmap\0");
-        ImGui::Checkbox("Underflow", &display.shadows);
-        ImGui::Checkbox("Overflow", &display.highlights);
-        ImGui::EndMenu();
-    }
-    ImGui::Separator();
-    for (const auto &[label, layout] :
-         {std::pair{"Single", Layout::Single}, {"Split", Layout::Split}, {"Columns", Layout::Columns}})
-        if (ImGui::MenuItem(label, nullptr, display.layout == layout))
-            setLayout(layout);
-    ImGui::Separator();
-    ImGui::MenuItem("Inspector", "Tab", &inspector);
-    ImGui::MenuItem("Help", "F1", &help);
-    top = ImGui::GetWindowHeight();
-    ImGui::EndMainMenuBar();
-}
-void Viewer::properties() {
-    ImGui::TextUnformatted("Media");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Open..."))
-        dialog(false);
-    ImGui::Separator();
-    ImGui::BeginChild("files", {0, std::max(85.f, ImGui::GetContentRegionAvail().y * .4f)}, true);
-    ImGuiListClipper clip(int(library.paths.size()));
-    while (clip.Step())
-        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-            ImGui::PushID(i);
-            const char *side = library.selected[0] == i ? "L" : library.selected[1] == i ? "R" : " ";
-            const auto label = std::string(side) + "   " + filename(library.paths[i]);
-            if (ImGui::Selectable(label.c_str(), library.selected[0] == i))
-                library.select(0, i);
-            if (ImGui::IsItemClicked(1)) {
-                library.select(1, i);
-                if (display.layout == Layout::Single)
-                    setLayout(Layout::Split);
-            }
-            if (ImGui::BeginDragDropSource()) {
-                ImGui::SetDragDropPayload("MEDIA", &i, sizeof(i));
-                ImGui::TextUnformatted(label.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::BeginDragDropTarget()) {
-                if (const auto *p = ImGui::AcceptDragDropPayload("MEDIA")) {
-                    remember();
-                    library.move(*static_cast<const int *>(p->Data), i);
-                }
-                ImGui::EndDragDropTarget();
-            }
-            ImGui::PopID();
-        }
-    ImGui::EndChild();
-    for (int i : {0, 1}) {
-        if (!frames[i].texture)
-            continue;
-        auto &f = frames[i];
-        ImGui::PushID(i);
-        ImGui::Separator();
-        ImGui::Text("%s   %d x %d   %.2f MiB", i ? "Right" : "Left", f.pixels.x, f.pixels.y,
-                    slots[i].bytes / 1048576.0);
-        const Vec2i previousProfile(f.encoding, f.primaries);
-        if (ImGui::Combo("Encoding", &f.encoding, "Linear\0BT.2020\0HLG\0PQ\0BT.709\0sRGB\0"))
-            f.dirty = true;
-        if (ImGui::Combo("Primaries", &f.primaries, "BT.709\0Display P3\0BT.2020\0ACES AP0\0ACES AP1\0"))
-            f.dirty = true;
-        if (previousProfile != Vec2i(f.encoding, f.primaries))
-            inputProfiles[slots[i].path] = {f.encoding, f.primaries};
-        ImGui::Checkbox("Mirror", &f.flipX);
-        ImGui::SameLine();
-        ImGui::Checkbox("Flip", &f.flipY);
-        if (slots[i].video)
-            ImGui::InputDouble("Start (s)", &slots[i].start, .01, 1, "%.3f");
-        const auto &sample = renderer.samples[i];
-        if (sample.position.x >= 0)
-            ImGui::Text("(%d, %d) AP1  %.3f  %.3f  %.3f", sample.position.x, sample.position.y, sample.rgba.r,
-                        sample.rgba.g, sample.rgba.b);
-        if (renderer.supportsHistogram()) {
-            const auto &h = renderer.histograms[i];
-            for (int c : {0, 1, 2}) {
-                ImGui::PushID(c);
-                ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(c == 0 ? .9f : .3f, c == 1 ? .85f : .3f,
-                                                                     c == 2 ? .95f : .3f, 1));
-                ImGui::PlotHistogram(
-                    "##hist",
-                    [](void *ptr, int n) { return std::log1p(float(static_cast<const int *>(ptr)[n])); },
-                    const_cast<int *>(h.data() + 256 * c), 256, 0, nullptr, 0, FLT_MAX, {0, 22});
-                ImGui::PopStyleColor();
-                ImGui::PopID();
-            }
-        }
-        ImGui::PopID();
-    }
-}
 void Viewer::transport() {
     auto [lo, hi] = bounds();
-    if (ImGui::SmallButton(playing ? "Pause" : "Play")) {
+    if (ImGui::Button(playing ? "Pause" : "Play")) {
         if (time >= hi)
             time = lo;
         playing = !playing;
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton("Restart"))
-        time = lo;
+    ImGui::PushStyleColor(ImGuiCol_Button,
+                          ImGui::GetStyleColorVec4(loop ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg));
+    if (ImGui::Button("Loop"))
+        loop = !loop;
+    ImGui::PopStyleColor();
     ImGui::SameLine();
-    ImGui::Checkbox("Loop", &loop);
+    if (ImGui::Button("Close")) {
+        clear();
+        return;
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(std::max(72.f, ImGui::GetContentRegionAvail().x - 135));
-    ImGui::SliderScalar("##time", ImGuiDataType_Double, &time, &lo, &hi, "%.3f s");
+    ImGui::SliderScalar("##time", ImGuiDataType_Double, &time, &lo, &hi, "");
+    if (slots[0].video && slots[1].video) {
+        auto left = ImGui::GetItemRectMin(), right = ImGui::GetItemRectMax();
+        for (int i : {0, 1}) {
+            auto x = [&](double t) { return left.x + float((t - lo) / (hi - lo)) * (right.x - left.x); };
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                {x(slots[i].start), left.y + 2},
+                {x(slots[i].start + slots[i].video->durationSec()), right.y - 2},
+                i ? IM_COL32(242, 140, 51, 60) : IM_COL32(64, 204, 191, 60), 2);
+        }
+    }
     if (ImGui::IsItemActivated()) {
         resumeAfterScrub = playing;
         playing = false;
@@ -420,7 +376,26 @@ void Viewer::transport() {
     if (ImGui::IsItemDeactivated())
         playing = resumeAfterScrub;
     ImGui::SameLine();
-    ImGui::Text("/ %.3f s", hi);
+    ImGui::Text("%s / %s", timestamp(time).c_str(), timestamp(hi).c_str());
+    if (slots[0].video && slots[1].video)
+        for (int i : {0, 1}) {
+            ImGui::PushID(i);
+            if (i)
+                ImGui::SameLine();
+            ImGui::TextUnformatted(i ? "Right offset" : "Left offset");
+            ImGui::SameLine();
+            const double step = slots[i].video->frameDurationSec();
+            if (ImGui::SmallButton("<"))
+                slots[i].start -= step;
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(92);
+            ImGui::DragScalar("##offset", ImGuiDataType_Double, &slots[i].start,
+                              float(step * (ImGui::GetIO().KeyShift ? .75 : 4)), nullptr, nullptr, "%.3f s");
+            ImGui::SameLine();
+            if (ImGui::SmallButton(">"))
+                slots[i].start += step;
+            ImGui::PopID();
+        }
 }
 
 void Viewer::input() {
@@ -437,7 +412,7 @@ void Viewer::input() {
         fit = false;
         camera.zoom(factor, cursor, center);
     };
-    if (!io.WantTextInput) {
+    if (!io.WantTextInput && ImGui::GetCurrentContext()->OpenPopupStack.empty()) {
         if (key(GLFW_KEY_F1))
             help = !help;
         if (key(GLFW_KEY_TAB))
@@ -465,16 +440,16 @@ void Viewer::input() {
                 setLayout(display.layout == Layout::Split ? Layout::Single : Layout::Split);
             if (key('C')) {
                 if (io.KeyAlt)
-                    camera.pan[1] = camera.pan[0];
+                    camera.pan[side] = camera.pan[1 - side];
                 else
                     setLayout(display.layout == Layout::Columns ? Layout::Single : Layout::Columns);
             }
-            if (key('X') || key(GLFW_KEY_UP))
+            if ((video || display.layout != Layout::Single) && (key('X') || key(GLFW_KEY_UP)))
                 swap();
             if (key('D') || (!video && key(GLFW_KEY_RIGHT)))
-                library.cycle(display.layout == Layout::Single ? 0 : 1, 1);
+                library.cycle(0, 1);
             if (key('A') || (!video && key(GLFW_KEY_LEFT)))
-                library.cycle(display.layout == Layout::Single ? 0 : 1, -1);
+                library.cycle(0, -1);
             if (key('W'))
                 display.markers = !display.markers;
             if (key('Q'))
@@ -487,8 +462,8 @@ void Viewer::input() {
                 zoom(2);
             if (key('-') || key(GLFW_KEY_KP_SUBTRACT))
                 zoom(.5f);
-            if (key(GLFW_KEY_DELETE) || key(GLFW_KEY_BACKSPACE))
-                remove();
+            if ((key(GLFW_KEY_DELETE) || key(GLFW_KEY_BACKSPACE)) && !library.paths.empty())
+                confirmRemove = true;
             if (key(GLFW_KEY_F5))
                 refresh(0);
             if (video) {
@@ -514,7 +489,7 @@ void Viewer::input() {
             if (hovering && key('Z')) {
                 beforeSniper = camera;
                 sniper = true;
-                zoom(80.f / camera.scale);
+                zoom(72.f / camera.scale);
             }
         }
     }
@@ -525,9 +500,12 @@ void Viewer::input() {
     if (!ImGui::IsMouseDown(0))
         splitting = false;
     if (hovering && display.layout != Layout::Single && ImGui::IsMouseClicked(0))
-        splitting = std::abs(cursor.x - canvas.x * display.split) < 9;
+        splitting = true;
+    if (splitting || (hovering && display.layout != Layout::Single &&
+                      std::abs(cursor.x - canvas.x * display.split) < canvas.x * .01f))
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     if (splitting) {
-        display.split = std::clamp(cursor.x / canvas.x, .03f, .97f);
+        display.split = std::clamp(cursor.x / canvas.x, .02f, .98f);
         return;
     }
     if (scrubbing && !ImGui::IsMouseDown(0)) {
@@ -541,7 +519,7 @@ void Viewer::input() {
         playing = !playing;
         if (playing && time >= bounds()[1])
             time = bounds()[0];
-    } else if (video && display.layout != Layout::Split && ImGui::IsMouseDragging(0) &&
+    } else if (video && display.layout == Layout::Single && ImGui::IsMouseDragging(0) &&
                !ImGui::IsMouseDown(1)) {
         if (!scrubbing) {
             scrubbing = true;
@@ -551,12 +529,31 @@ void Viewer::input() {
         time += io.MouseDelta.x * (bounds()[1] - bounds()[0]) / canvas.x;
     }
     if (io.MouseWheel)
-        zoom(std::pow(1.2f, io.MouseWheel));
-    if ((io.KeyCtrl && ImGui::IsMouseDown(2)) || (ImGui::IsMouseDown(0) && ImGui::IsMouseDown(1))) {
-        zoom(std::exp(-io.MouseDelta.y * .014f));
+        zoom(std::pow(1.12f, io.MouseWheel));
+    if (!io.KeyCtrl || !ImGui::IsMouseDown(2))
+        zoomAnchorLocked = false;
+    if (io.KeyCtrl && ImGui::IsMouseDown(2)) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+        if (!zoomAnchorLocked) {
+            zoomAnchor = cursor;
+            zoomCenter = center;
+            zoomAnchorLocked = true;
+        }
+        fit = false;
+        camera.zoom(std::clamp(1.f + (io.MouseDelta.x - io.MouseDelta.y) * .003f, .25f, 4.f), zoomAnchor,
+                    zoomCenter);
+    } else if (display.layout == Layout::Single && ImGui::IsMouseDown(0) && ImGui::IsMouseDown(1)) {
+        zoom(std::max(.01f, 1.f - std::nearbyint(io.MouseDelta.y) * .0078125f));
     } else if (ImGui::IsMouseDown(2)) {
         fit = false;
         Vec2f delta(io.MouseDelta.x, io.MouseDelta.y);
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        if (io.KeyAlt && display.layout == Layout::Columns) {
+            delta += panResidual;
+            auto snapped = glm::round(delta / camera.scale) * camera.scale;
+            panResidual = delta - snapped;
+            delta = snapped;
+        }
         camera.pan[side] += delta;
         if (!io.KeyAlt || display.layout != Layout::Columns)
             camera.pan[1 - side] += delta;
@@ -573,31 +570,33 @@ void Viewer::input() {
 void Viewer::overlays() {
     auto *draw = ImGui::GetBackgroundDrawList();
     const bool pair = display.layout != Layout::Single && frames[1].texture;
-    if (!pair || !frames[0].texture)
+    if ((!pair && !slots[0].video) || !frames[0].texture)
         return;
     draw->PushClipRect({0, top}, {canvas.x, top + canvas.y}, true);
     if (display.names)
-        for (int side : {0, 1}) {
-            const float boundary = canvas.x * display.split;
+        for (int side = 0; side < (pair ? 2 : 1); ++side) {
+            const float boundary = pair ? canvas.x * display.split : canvas.x;
             draw->PushClipRect({side ? boundary : 0, top}, {side ? canvas.x : boundary, top + canvas.y},
                                true);
             auto text = filename(slots[side].path);
             auto extent = ImGui::CalcTextSize(text.c_str());
-            float x = side ? std::max(boundary + 8, canvas.x - extent.x - 12) : 10;
+            float x =
+                side ? std::max(boundary + 8, canvas.x - panel - ImGui::GetFontSize() - extent.x - 12) : 10;
             draw->AddRectFilled({x - 4, top + 5}, {x + extent.x + 4, top + extent.y + 9},
-                                IM_COL32(14, 16, 19, 210), 3);
+                                IM_COL32(47, 47, 47, 128), 0);
             draw->AddText({x, top + 7}, IM_COL32_WHITE, text.c_str());
             draw->PopClipRect();
         }
-    if (display.markers && display.difference == 2) {
+    if (pair && display.markers && display.difference == 2) {
         const float y = top + canvas.y - 22;
-        for (int i = 0; i < 120; ++i) {
-            float t = i / 119.f;
+        draw->AddText({12, y - 3}, IM_COL32_WHITE, "low");
+        for (int i = 0; i < 150; ++i) {
+            float t = i / 149.f;
             auto color =
                 ImGui::ColorConvertFloat4ToU32({t, std::sin(3.14159265f * t), std::cos(1.04719755f * t), 1});
-            draw->AddRectFilled({10.f + i, y}, {11.f + i, y + 5}, color);
+            draw->AddRectFilled({40.f + i, y}, {41.f + i, y + 12}, color);
         }
-        draw->AddText({10, y - 18}, IM_COL32_WHITE, "Difference");
+        draw->AddText({198, y - 3}, IM_COL32_WHITE, "high");
     }
     draw->PopClipRect();
 }
@@ -609,27 +608,54 @@ void Viewer::frame(double dt) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     auto &io = ImGui::GetIO();
-    menus();
+    toolbar();
     const bool video = slots[0].video || slots[1].video;
-    footer = ImGui::GetFrameHeightWithSpacing() * (video ? 2 : 1) + 10;
-    panel = inspector ? std::min(305.f, io.DisplaySize.x * .40f) : 0.f;
-    canvas = glm::max(Vec2f(1), Vec2f(io.DisplaySize.x - panel, io.DisplaySize.y - top - footer));
+    footer = 20 + (video ? (slots[1].video && slots[0].video ? 60 : 36) : 0);
+    const float handle = ImGui::GetFontSize();
+    const float width = std::min(250.f, io.DisplaySize.x * .45f);
+    bool overHandle = io.MousePos.x >= io.DisplaySize.x - handle;
+    bool atPanel = io.MousePos.x >= io.DisplaySize.x - handle - width;
+    bool inBody = io.MousePos.y >= top && io.MousePos.y < io.DisplaySize.y - footer;
+    peek = inBody && (overHandle || (peek && atPanel));
+    if (inspector || peek)
+        panel = width;
+    else
+        panel = 0;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0, 0));
+    region("Property handle", io.DisplaySize.x - handle, top, handle, io.DisplaySize.y - top - footer);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+    if (ImGui::Button(inspector ? ":\n}\n:" : ":\n{\n:", {handle, -1}))
+        inspector = !inspector;
+    ImGui::PopStyleColor();
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    canvas = glm::max(Vec2f(1), Vec2f(io.DisplaySize.x, io.DisplaySize.y - top - footer));
     cursor = {io.MousePos.x, io.MousePos.y - top};
-    if (inspector) {
-        region("Inspector", canvas.x, top, panel, canvas.y);
+    if (inspector || peek) {
+        region("Inspector", canvas.x - panel - handle, top, panel, canvas.y);
         properties();
         ImGui::End();
     }
-    region("Status", 0, io.DisplaySize.y - footer, io.DisplaySize.x, footer);
-    if (video)
+    if (video) {
+        region("VideoTransport", 0, io.DisplaySize.y - footer, io.DisplaySize.x, footer - 20);
         transport();
+        ImGui::End();
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {4, 2});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {0, 0});
+    region("Status", 0, io.DisplaySize.y - 20, io.DisplaySize.x, 20);
+    ImGui::PopStyleVar(2);
     if (!message.empty()) {
         ImGui::TextUnformatted(message.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Dismiss"))
             message.clear();
     } else {
-        ImGui::Text("%.1f%%", 100 * camera.scale);
+        if (camera.scale > 1)
+            ImGui::Text("%.1fx", camera.scale);
+        else
+            ImGui::Text("%.2f%%", 100 * camera.scale);
         for (int i : {0, 1}) {
             const auto &s = slots[i];
             if (s.path.empty())
@@ -640,35 +666,36 @@ void Viewer::frame(double dt) {
                 ImGui::Text("%s: %s", label.c_str(), s.error.c_str());
             else if (!frames[i].texture)
                 ImGui::Text("Opening %s...", label.c_str());
-            else
-                ImGui::Text("  %s  %d x %d", label.c_str(), frames[i].pixels.x, frames[i].pixels.y);
+            else {
+                char buf[160];
+                auto &f = frames[i];
+                auto px = renderer.samples[i].position;
+                std::snprintf(buf, sizeof(buf), "%d x %d", f.pixels.x, f.pixels.y);
+                std::string text = buf;
+                if (s.video) {
+                    std::snprintf(buf, sizeof(buf), "  %.2f s", s.video->durationSec());
+                    text += buf;
+                }
+                if (s.video || frames[1].texture) {
+                    std::snprintf(buf, sizeof(buf), "  %.2f MiB", s.bytes / 1048576.);
+                    text += buf;
+                }
+                if (px.x >= 0) {
+                    std::snprintf(buf, sizeof(buf), "  (%d, %d)", px.x, px.y);
+                    text += buf;
+                }
+                if (i)
+                    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x -
+                                         ImGui::CalcTextSize(text.c_str()).x);
+                ImGui::TextUnformatted(text.c_str());
+            }
         }
     }
     ImGui::End();
-    if (help) {
-        ImGui::SetNextWindowSize({435, 0}, ImGuiCond_Appearing);
-        ImGui::Begin("Controls", &help, ImGuiWindowFlags_AlwaysAutoResize);
-        ImGui::TextUnformatted(
-            "Open files   Ctrl+O or drop onto the window\nExport session   Ctrl+E\nSplit / columns   S / "
-            "C\nChoose left / right   Left / right click a media row\nCycle / exchange   A, D / X\nPan   "
-            "Middle drag (Alt for one column)\nZoom   Wheel or Ctrl+middle drag\nActual pixels / fit   F / "
-            "Shift+F\nPixel sniper   Hold Z\nPlay / loop / restart   Space / L / R\nStep one frame   , or "
-            ".\nSeek five seconds   Left / right arrow\nScrub   Shift+right drag");
-        ImGui::End();
-    }
     if (fit)
         fitView();
     input();
     tick(playing && !wasPlaying ? 0 : dt);
-    if (library.paths.empty()) {
-        ImGui::SetNextWindowPos({canvas.x * .5f, top + canvas.y * .5f}, ImGuiCond_Always, {.5f, .5f});
-        ImGui::Begin("Open", nullptr,
-                     fixed | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoBackground);
-        ImGui::TextUnformatted("Drop images or videos to compare");
-        if (ImGui::Button("Open files..."))
-            dialog(false);
-        ImGui::End();
-    }
     overlays();
     if (!sized && frames[0].texture) {
         sized = true;
@@ -677,15 +704,19 @@ void Viewer::frame(double dt) {
         const auto size = frames[0].displaySize;
         const auto *screen = glfwGetVideoMode(glfwGetPrimaryMonitor());
         if (screen && !glfwGetWindowAttrib(window, GLFW_MAXIMIZED)) {
-            const float scale = std::min(width / size.x, (screen->height * .80f - top - footer) / size.y);
-            glfwSetWindowSize(window, std::max(540, int(size.x * scale)),
-                              std::max(340, int(size.y * scale + top + footer)));
+            float aspect = size.x / size.y;
+            float w = std::sqrt(float(width) * height * aspect);
+            float h = w / aspect;
+            float scale = std::min({1.f, screen->width * .95f / w, screen->height * .90f / h});
+            glfwSetWindowSize(window, std::clamp(int(std::round(w * scale)), 640, 8192),
+                              std::clamp(int(std::round(h * scale)), 360, 8192));
         }
     }
     if (io.MouseDelta.x || io.MouseDelta.y || io.MouseWheel || ImGui::IsAnyMouseDown() ||
         std::any_of(std::begin(io.KeysDownDuration), std::end(io.KeysDownDuration),
                     [](float age) { return age == 0; }))
         settle = 3;
+    io.MouseDrawCursor = ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeAll;
     ImGui::Render();
     const Vec2f factor(io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
     Camera physical = camera;
@@ -693,11 +724,12 @@ void Viewer::frame(double dt) {
     for (auto &p : physical.pan)
         p *= factor;
     renderer.draw(frames, display, physical, {0, int(footer * factor.y)}, Vec2i(canvas * factor),
-                  cursor * factor, inspector);
+                  cursor * factor, inspector || peek);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 void Viewer::run(Layout initial) {
-    setLayout(initial);
+    if (initial != Layout::Single)
+        setLayout(initial);
     double previous = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();

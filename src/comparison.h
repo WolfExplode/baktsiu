@@ -34,6 +34,7 @@ class Comparison {
     struct Pixel {
         Vec2i position{-1};
         Vec4f rgba{0};
+        bool valid = false;
     };
     std::array<Pixel, 2> samples;
     bool supportsHistogram() const { return hasCompute; }

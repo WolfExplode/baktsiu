@@ -1,17 +1,18 @@
 #include "comparison.h"
-#include "viewer.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_internal.h"
 #include "library.h"
-#include "video_source.h"
 #include "media_loader.h"
+#include "video_source.h"
+#include "viewer.h"
 #include <GLFW/glfw3.h>
-#include <windows.h>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <windows.h>
 
 using namespace baktsiu;
 namespace fs = std::filesystem;
@@ -31,6 +32,8 @@ void libraryTests(const fs::path &dir) {
     Library lib;
     for (int i = 0; i < 310; ++i)
         lib.append({(dir / std::to_string(i)).u8string()});
+    lib.cycle(0, 1);
+    check(lib.selected[0] == 1 && lib.selected[1] == 2, "cycle advances both on a collision");
     lib.select(0, 301);
     lib.move(301, 2);
     check(lib.selected[0] == 2 && fs::u8path(lib.paths[2]).filename() == "301", "large list reorder");
@@ -196,11 +199,29 @@ void viewerTest(const fs::path &dir, GLFWwindow *window) {
             viewer.frame(.016);
             int w, h;
             glfwGetFramebufferSize(window, &w, &h);
-            const auto p = pixel(w / 3, h / 2);
+            const auto bar = ImGui::FindWindowByName("toolbar");
+            check(bar && bar->Active, "original toolbar");
+            const auto p = pixel(w / 2 - 2, int((h + 20 - bar->Size.y) / 2));
             found = p[0] > 230 && p[1] < 25;
             glfwWaitEventsTimeout(.01);
         }
-        check(found, "normal viewer frames with a Unicode media pair");
+        check(found, "actual-size viewer frames with a Unicode media pair");
+        auto press = [&](int key) {
+            ImGui_ImplGlfw_KeyCallback(window, key, 0, GLFW_PRESS, 0);
+            viewer.frame(.016);
+            ImGui_ImplGlfw_KeyCallback(window, key, 0, GLFW_RELEASE, 0);
+            viewer.frame(.016);
+        };
+        press(GLFW_KEY_TAB);
+        auto pane = ImGui::FindWindowByName("Inspector");
+        check(pane && pane->Active, "Tab opens properties");
+        press(GLFW_KEY_DELETE);
+        const auto confirm = ImGui::FindWindowByName("Close Selected Image");
+        check(confirm && confirm->Active, "Delete opens confirmation");
+        press(GLFW_KEY_ESCAPE);
+        press(GLFW_KEY_F1);
+        auto info = ImGui::FindWindowByName("Info");
+        check(info && info->Active, "F1 opens original Info dialog");
     }
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

@@ -9,6 +9,7 @@ namespace baktsiu {
 class Viewer {
   public:
     explicit Viewer(GLFWwindow *window);
+    ~Viewer();
     void open(const std::vector<std::string> &files);
     void run(Layout initial);
     void frame(double dt);
@@ -33,18 +34,28 @@ class Viewer {
     MediaLoader loader;
     Display display;
     Camera camera, beforeSniper;
+    Vec2f zoomAnchor{}, zoomCenter{}, panResidual{};
+    bool zoomAnchorLocked = false;
     bool inspector = false, fit = true, sniper = false, splitting = false;
     bool playing = false, loop = false, help = false;
     int settle = 3;
     double time = 0;
     std::string message;
     Vec2f canvas{1}, cursor{};
-    float top = 0, footer = 0, panel = 0;
+    float top = 32, footer = 0, panel = 0;
+    Shader thumbnailShader;
+    RenderTexture thumbnailTarget;
+    std::unordered_map<std::string, GLuint> thumbnails;
+    bool thumbnailPending = false;
+    GLuint thumbnail(const std::string &path);
+    void storeThumbnail(const std::string &path, GLuint texture);
     void remember();
     void sync();
     void refresh(int side);
     void tick(double dt);
-    void menus();
+    void toolbar();
+    bool peek = false, confirmRemove = false, confirmClear = false;
+    float toolbarWidth = 570, propSplit = .65f;
     void properties();
     void transport();
     void input();

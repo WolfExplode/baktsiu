@@ -1,12 +1,14 @@
-#include "viewer.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "viewer.h"
 #include <GLFW/glfw3.h>
-#include <windows.h>
-#include <shellapi.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
 #include <cstdio>
+#include <shellapi.h>
 #include <stdexcept>
+#include <windows.h>
 
 namespace {
 using namespace baktsiu;
@@ -31,12 +33,18 @@ struct Desktop {
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
         for (int major : {4, 3}) {
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major);
-            window = glfwCreateWindow(1200, 760, u8"Bak-Tsiu · Media comparison", nullptr, nullptr);
+            window = glfwCreateWindow(1280, 720, u8"目睭 Bak Tsiu", nullptr, nullptr);
             if (window)
                 break;
         }
         if (!window)
             throw std::runtime_error("An OpenGL 3.3 graphics driver is required.");
+        HWND hwnd = glfwGetWin32Window(window);
+        for (auto size : {ICON_SMALL, ICON_BIG}) {
+            int pixels = GetSystemMetrics(size == ICON_SMALL ? SM_CXSMICON : SM_CXICON);
+            auto icon = LoadImageW(GetModuleHandleW(nullptr), L"IDI_ICON", IMAGE_ICON, pixels, pixels, LR_SHARED);
+            if (icon) SendMessageW(hwnd, WM_SETICON, size, reinterpret_cast<LPARAM>(icon));
+        }
         glfwSetWindowSizeLimits(window, 540, 340, GLFW_DONT_CARE, GLFW_DONT_CARE);
         glfwMakeContextCurrent(window);
         if (gl3wInit())
@@ -47,12 +55,23 @@ struct Desktop {
         auto &io = ImGui::GetIO();
         io.IniFilename = nullptr;
         ImGui::StyleColorsDark();
-        auto &style = ImGui::GetStyle();
-        style.WindowRounding = 0;
-        style.FrameRounding = 3;
-        style.WindowBorderSize = 0;
-        style.Colors[ImGuiCol_MenuBarBg] = {.10f, .12f, .14f, 1};
-        style.Colors[ImGuiCol_Header] = {.12f, .32f, .37f, 1};
+        ImVec4 *colors = ImGui::GetStyle().Colors;
+        colors[ImGuiCol_WindowBg] = ImVec4(0.184f, 0.184f, 0.184f, 1.0f);
+        colors[ImGuiCol_MenuBarBg] = colors[ImGuiCol_WindowBg];
+        colors[ImGuiCol_FrameBg] = ImVec4(0.187f, 0.321f, 0.418f, 1.0f);
+        colors[ImGuiCol_FrameBgActive] = ImVec4(0.288f, 0.485f, 0.637f, 1.0f);
+        colors[ImGuiCol_ButtonHovered] = ImVec4(0.137f, 0.663f, 0.812f, 0.75f);
+        colors[ImGuiCol_ButtonActive] = ImVec4(0.0f, 0.439f, 0.702f, 0.965f);
+        colors[ImGuiCol_TitleBgActive] = ImVec4(0.0f, 0.439f, 0.702f, 1.0f);
+        colors[ImGuiCol_Header] = ImVec4(0.0f, 0.439f, 0.702f, 0.5f);
+        colors[ImGuiCol_HeaderActive] = colors[ImGuiCol_ButtonActive];
+        colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_ButtonHovered];
+        colors[ImGuiCol_TabActive] = colors[ImGuiCol_ButtonActive];
+        colors[ImGuiCol_TabHovered] = colors[ImGuiCol_ButtonHovered];
+        colors[ImGuiCol_SeparatorActive] = ImVec4(0.0f, 0.439f, 0.702f, 0.8f);
+        colors[ImGuiCol_SeparatorHovered] = ImVec4(0.137f, 0.663f, 0.812f, 0.8f);
+        colors[ImGuiCol_SliderGrab] = colors[ImGuiCol_ButtonActive];
+        colors[ImGuiCol_SliderGrabActive] = colors[ImGuiCol_ButtonHovered];
         platform = ImGui_ImplGlfw_InitForOpenGL(window, true);
         graphics = ImGui_ImplOpenGL3_Init("#version 330");
         if (!platform || !graphics)

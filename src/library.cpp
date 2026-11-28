@@ -1,7 +1,7 @@
 #include "library.h"
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <windows.h>
 
@@ -31,9 +31,9 @@ void Library::cycle(int side, int direction) {
     if (size <= 1)
         return;
     int next = (selected[side] + direction + size) % size;
-    if (next == selected[1 - side] && size > 2)
-        next = (next + direction + size) % size;
-    select(side, next);
+    selected[side] = next;
+    if (next == selected[1 - side])
+        selected[1 - side] = (next + direction + size) % size;
 }
 
 void Library::erase(int index) {
@@ -83,8 +83,10 @@ std::vector<std::string> readSession(const std::filesystem::path &file) {
     if (doc.at("asset").at("generator") != "baktsiu")
         throw std::runtime_error("This file is not a Bak-Tsiu session.");
     std::vector<std::string> files;
-    if (!doc.count("images")) return files;
-    if (!doc.at("images").is_array()) throw std::runtime_error("Invalid session image list.");
+    if (!doc.count("images"))
+        return files;
+    if (!doc.at("images").is_array())
+        throw std::runtime_error("Invalid session image list.");
     for (const auto &item : doc.at("images")) {
         auto path = std::filesystem::u8path(item.at("uri").get<std::string>());
         files.push_back((file.parent_path() / path).lexically_normal().u8string());

@@ -1,4 +1,4 @@
-add_library(viewer_core STATIC viewer.cpp comparison.cpp library.cpp media_loader.cpp
+add_library(viewer_core STATIC viewer.cpp viewer_ui.cpp comparison.cpp library.cpp media_loader.cpp
     texture.cpp shader.cpp video_source.cpp
     ${GL3W_SRC_FILES} ${IMGUI_SRC_FILES})
 target_compile_features(viewer_core PUBLIC cxx_std_20)

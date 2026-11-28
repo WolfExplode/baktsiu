@@ -2,12 +2,12 @@
 #include "shaders.h"
 #include <windows.h>
 #define STB_TRUETYPE_IMPLEMENTATION
-#include <stb_truetype.h>
 #include <algorithm>
+#include <stb_truetype.h>
 
 namespace baktsiu {
 void Camera::zoom(float factor, Vec2f cursor, Vec2f center) {
-    const float next = std::clamp(scale * factor, .001f, 1024.f);
+    const float next = std::clamp(scale * factor, .125f, 256.f);
     const auto ratio = next / scale;
     const Vec2f pivot = cursor - center;
     for (auto &p : pan)
@@ -49,7 +49,7 @@ Comparison::Comparison() {
     present.setUniform("uFontImage", 2);
     present.setUniform("uImage1", 0);
     present.setUniform("uImage2", 1);
-    present.setUniform("uPixelBorderHighlightColor", Vec3f(.2f, .95f, .7f));
+    present.setUniform("uPixelBorderHighlightColor", Vec3f(.153f, .980f, .718f));
 }
 Comparison::~Comparison() {
     for (auto &texture : graded)
@@ -117,7 +117,7 @@ void Comparison::draw(std::array<Frame, 2> &frames, const Display &d, const Came
             f.dirty = false;
             statsReady[s] = false;
         }
-        if (inspect) {
+        {
             auto &sample = samples[s];
             const Vec2f extent = f.displaySize * std::min(ref.x / f.displaySize.x, ref.y / f.displaySize.y);
             auto uv = (refPoint - (ref - extent) * .5f) / extent;
@@ -132,21 +132,24 @@ void Comparison::draw(std::array<Frame, 2> &frames, const Display &d, const Came
                     px.x = f.pixels.x - 1 - px.x;
                 if (f.flipY)
                     px.y = f.pixels.y - 1 - px.y;
-                if (changed || px != sample.position) {
+                if (changed || px != sample.position || !sample.valid) {
                     sample.position = px;
-                    graded[s].bindAsOutput(f.pixels, GL_RGBA16F);
-                    glReadPixels(px.x, f.pixels.y - 1 - px.y, 1, 1, GL_RGBA, GL_FLOAT, &sample.rgba.x);
-                    graded[s].unbind();
+                    sample.valid = inspect;
+                    if (inspect) {
+                        graded[s].bindAsOutput(f.pixels, GL_RGBA16F);
+                        glReadPixels(px.x, f.pixels.y - 1 - px.y, 1, 1, GL_RGBA, GL_FLOAT, &sample.rgba.x);
+                        graded[s].unbind();
+                    }
                 }
             }
-        } else
-            samples[s].position = Vec2i(-1);
+        }
+        if (!inspect) samples[s].valid = false;
         if (inspect && hasCompute && !statsReady[s])
             updateHistogram(s, f.pixels);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(origin.x, origin.y, canvas.x, canvas.y);
-    glClearColor(.085f, .09f, .10f, 1);
+    glClearColor(.45f, .55f, .60f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     if (!frames[0].texture || canvas.x <= 0 || canvas.y <= 0)
         return;
@@ -177,9 +180,9 @@ void Comparison::draw(std::array<Frame, 2> &frames, const Display &d, const Came
     set("uPresentMode", d.channel);
     set("uDisplayGamma", d.gamma);
     set("uOutTransformType", d.output);
-    set("uApplyToneMapping", d.tone);
+    set("uApplyToneMapping", d.tone && !d.channel);
     set("uPixelMarkerFlags",
-        d.markers ? ((pair ? d.difference : 0) | (d.highlights ? 4 : 0) | (d.shadows ? 8 : 0)) : 0);
+        d.markers ? (pair ? d.difference : (d.highlights ? 4 : 0) | (d.shadows ? 8 : 0)) : 0);
     set("uWrapAround", d.tile);
     present.drawTriangle();
     glActiveTexture(GL_TEXTURE0);
